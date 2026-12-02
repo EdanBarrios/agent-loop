@@ -267,7 +267,7 @@ describe('2.1 (b) a far-out usage limit pauses the wave', () => {
 
   it('the critic swap stays first: a far-out limit on the first critic swaps to the fallback and does not pause', async () => {
     const critic = (opts: Opts) => {
-      if (opts.model === 'claude-fable-5-1') throw new Error(WARDEN_LIMIT);
+      if (opts.model === 'claude-fable-5-2') throw new Error(WARDEN_LIMIT);
       return criticMerge;
     };
     const { out, calls } = await runWave({ ...happy, 'critic:9.1 r1': critic });

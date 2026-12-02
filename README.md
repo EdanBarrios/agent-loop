@@ -118,7 +118,8 @@ The full list, with evidence and the fixes in progress, is in the [red team](doc
 
 - Claude Code only. The loop is a Claude Code workflow plus agent definitions, not a standalone program.
 - GitHub only (`gh`, Actions checks, branch protection).
-- Not cheap: about 316K to 565K tokens per task on Warden, including review and relaunches.
+- Not cheap: about $4 to $8 per task at API prices (Warden and the loop's own waves, review, spec review and relaunches
+  included), priced from the agents' recorded usage by `scripts/run-records.py`. The critic is 37 to 51% of that.
 - Built and tuned by one person on one 8 GB Mac, against a handful of projects. The defaults reflect that.
 - The wide-wave rule and the before/after numbers rest on observed waves. A local benchmark for controlled comparisons exists (`bench/`); the comparisons have not been run.
 - Paths in the manual assume the loop is cloned to `~/dev/agent-loop`.

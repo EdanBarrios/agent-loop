@@ -29,6 +29,13 @@ for, by cause: `defect` (the code was wrong), `spec_miss` (the code did not do w
 itself was at fault). Waves before 2.3.0 did not count defects that escaped into later fixes, so the critic-miss
 figure for those waves is reverts only.
 
+**About the token figures.** "Tokens" in these tables is what the Workflow runtime reports for each agent: the size of
+its last context window, not what it processed (a worker that reports 156K processed 3.1M, mostly cached). Priced
+from the agents' recorded usage with `scripts/run-records.py --summary` (loop 2.5.1), Warden's saved runs cost about
+$297 to $380 at API prices for 69 tasks, $4.30 to $5.50 per task, and the v2.4 waves about $130 to $170 for 21 tasks, $6 to $8 per task. The range is
+the 5-minute against the 1-hour cache-write price. By role: the critic 51% (Warden) and 37% (v2.4), the workers 28%
+and 35%, the spec-review adversary 9% and 16%, every relay together under 1%.
+
 ### Wave 4: nothing merged
 
 19 tasks, 2.75M tokens, 93 minutes, 0 merged by the loop. The critic approved all 6 PRs it reviewed on the first pass,
@@ -123,6 +130,7 @@ of the same work shaped both ways.
 
 ## What these numbers do not show
 
-- Two projects, one author, one machine (an 8 GB Mac). No comparison against a single agent doing the same spec, and no controlled comparison of loop versions yet (the wave 4 harness exists; the runs cost about 1.7M tokens each).
+- Two projects, one author, one machine (an 8 GB Mac). No comparison against a single agent doing the same spec, and no controlled comparison of loop versions yet (the wave 4 harness exists; a replay costs about $22 at API prices).
 - The critic's 0 reverts and 0 traced escaped defects mean no merged PR had to be undone or fixed later; they do not prove the critic missed nothing. Its false alarms are not measured yet (`label-sheet.py` makes the sheet; nobody has labelled one).
-- Token counts are subagent tokens from the Workflow runs, not dollars.
+- Token counts in the tables are the Workflow's per-agent figure (last context size); the dollar figures are API prices
+  applied to recorded usage, a proxy for subscription usage, not a bill.

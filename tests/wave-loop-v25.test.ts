@@ -415,12 +415,12 @@ describe('3.5 (f) a merge result with outcome "locked" is a wait, not a refusal'
 });
 
 // ---- (e) version ----
-describe('3.5 (e) the loop version is 2.5.0 everywhere it is stamped', () => {
-  it('package.json, wave-loop and chain-loop agree on 2.5.0', () => {
-    expect(VERSION).toBe('2.5.0');
-    expect(source).toContain("const LOOP_VERSION = '2.5.0'");
+describe('3.5 (e) the loop version is 2.5.1 everywhere it is stamped', () => {
+  it('package.json, wave-loop and chain-loop agree on 2.5.1', () => {
+    expect(VERSION).toBe('2.5.1');
+    expect(source).toContain("const LOOP_VERSION = '2.5.1'");
     const chain = readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8');
-    expect(chain).toContain("const LOOP_VERSION = '2.5.0'");
+    expect(chain).toContain("const LOOP_VERSION = '2.5.1'");
   });
 
   it('docs/OPERATING.md documents the new settings, scripts and human steps', () => {

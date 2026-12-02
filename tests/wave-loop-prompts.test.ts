@@ -814,8 +814,8 @@ describe('2.2 (c) the critic checklist is checked for completeness', () => {
     const criticOpts = optsSeen.filter((x) => x.label.startsWith('critic:'));
     expect(criticOpts[1].model).toBe(criticOpts[0].model);
     expect(criticOpts[1].effort).toBe(criticOpts[0].effort);
-    expect(criticOpts[0].model).toBe('claude-fable-5-1');
-    expect(out.models.critic).toEqual({ model: 'claude-fable-5-1', effort: 'high' });
+    expect(criticOpts[0].model).toBe('claude-fable-5-2');
+    expect(out.models.critic).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
     expect(rounds[0].checklist).toHaveLength(9);
     expect(logs.some((l) => /no entry for item 9/.test(l))).toBe(true);
     expect(out.gate).toBe('PASS');
@@ -840,7 +840,7 @@ describe('2.2 (c) the critic checklist is checked for completeness', () => {
       const { calls, rounds, logs, out } = await run22({ ...happy22, 'critic:9.1 r1': { ...mergeFull, checklist: without(9) }, 'critic:9.1 r1 retry': retry as Answer22 });
       expect(calls.filter((c) => c.startsWith('critic:'))).toEqual(['critic:9.1 r1', 'critic:9.1 r1 retry']);
       expect(rounds[0].checklist).toHaveLength(8);
-      expect(out.models.critic).toEqual({ model: 'claude-fable-5-1', effort: 'high' });
+      expect(out.models.critic).toEqual({ model: 'claude-fable-5-2', effort: 'high' });
       expect(logs.some((l) => /no entry for item 9/.test(l))).toBe(true);
     }
   });

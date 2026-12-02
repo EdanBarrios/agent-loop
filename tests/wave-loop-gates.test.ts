@@ -214,10 +214,10 @@ describe('wave-loop models', () => {
     const { optsSeen, out } = await runWave(green);
     const by = (prefix: string) => optsSeen.find((o) => o.label.startsWith(prefix))!;
     expect([by('worker').model, by('worker').effort]).toEqual(['claude-sonnet-5-5', 'high']);
-    expect([by('critic').model, by('critic').effort]).toEqual(['claude-fable-5-1', 'high']);
+    expect([by('critic').model, by('critic').effort]).toEqual(['claude-fable-5-2', 'high']);
     expect([by('merger').model, by('merger').effort]).toEqual(['claude-sonnet-5-5', 'low']);
     const models = out.models as Record<string, { model: string }>;
-    expect([models.worker.model, models.critic.model, models.merger.model]).toEqual(['claude-sonnet-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5']);
+    expect([models.worker.model, models.critic.model, models.merger.model]).toEqual(['claude-sonnet-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5']);
   });
 
   it('still lets project.models override a role', async () => {
@@ -227,25 +227,25 @@ describe('wave-loop models', () => {
 
   it('retries a critic that hits a usage limit once with opus/high and records the swap', async () => {
     const limited = (opts: Opts) => {
-      if (opts.model === 'claude-fable-5-1') throw new Error('Claude usage limit reached for claude-fable-5-1');
+      if (opts.model === 'claude-fable-5-2') throw new Error('Claude usage limit reached for claude-fable-5-2');
       return merge;
     };
     const { out, calls, optsSeen, escalations } = await runWave({ ...green, 'critic:2.1 r1': limited });
     expect(calls).toEqual(['worker:2.1', 'test-edits:2.1 r1', 'critic:2.1 r1', 'critic:2.1 r1', 'merger:2.1']);
     const critics = optsSeen.filter((o) => o.label.startsWith('critic'));
     expect(critics.map((o) => [o.model, o.effort])).toEqual([
-      ['claude-fable-5-1', 'high'],
+      ['claude-fable-5-2', 'high'],
       ['opus', 'high'],
     ]);
     expect(out.gate).toBe('PASS');
     expect(escalations).toEqual([]);
-    expect((out.models as Record<string, unknown>).critic).toMatchObject({ model: 'opus', effort: 'high', swappedFrom: { model: 'claude-fable-5-1', effort: 'high' } });
+    expect((out.models as Record<string, unknown>).critic).toMatchObject({ model: 'opus', effort: 'high', swappedFrom: { model: 'claude-fable-5-2', effort: 'high' } });
   });
 
   it('swaps once: later critic calls go straight to opus', async () => {
     let fableCalls = 0;
     const critic = (opts: Opts) => {
-      if (opts.model === 'claude-fable-5-1') {
+      if (opts.model === 'claude-fable-5-2') {
         fableCalls++;
         throw new Error('usage limit reached');
       }
@@ -259,22 +259,22 @@ describe('wave-loop models', () => {
       'merger:2.1': merged,
     });
     expect(fableCalls).toBe(1);
-    expect(optsSeen.filter((o) => o.label.startsWith('critic')).map((o) => o.model)).toEqual(['claude-fable-5-1', 'opus', 'opus']);
+    expect(optsSeen.filter((o) => o.label.startsWith('critic')).map((o) => o.model)).toEqual(['claude-fable-5-2', 'opus', 'opus']);
     expect(out.gate).toBe('PASS');
   });
 
   it('treats a null critic result as the usage-limit case: swaps once to opus/high and retries', async () => {
-    const nullOnFable = (opts: Opts) => (opts.model === 'claude-fable-5-1' ? null : merge);
+    const nullOnFable = (opts: Opts) => (opts.model === 'claude-fable-5-2' ? null : merge);
     const { out, calls, optsSeen, escalations } = await runWave({ ...green, 'critic:2.1 r1': nullOnFable });
     expect(calls).toEqual(['worker:2.1', 'test-edits:2.1 r1', 'critic:2.1 r1', 'critic:2.1 r1', 'merger:2.1']);
     expect(optsSeen.filter((o) => o.label.startsWith('critic')).map((o) => [o.model, o.effort])).toEqual([
-      ['claude-fable-5-1', 'high'],
+      ['claude-fable-5-2', 'high'],
       ['opus', 'high'],
     ]);
     expect(out.gate).toBe('PASS');
     expect(escalations).toEqual([]);
     const critic = (out.models as Record<string, Record<string, unknown>>).critic;
-    expect(critic).toMatchObject({ model: 'opus', effort: 'high', swappedFrom: { model: 'claude-fable-5-1', effort: 'high' } });
+    expect(critic).toMatchObject({ model: 'opus', effort: 'high', swappedFrom: { model: 'claude-fable-5-2', effort: 'high' } });
     expect(String(critic.reason)).toMatch(/nothing/);
     expect(critic.reason).not.toBe('usage_limit');
   });

@@ -85,7 +85,8 @@ GitHub cannot hold, so a replay never reaches a real repository.
 ## What it costs
 
 A replay of the v2.4 wave 1 scenario costs about 1.7M tokens: the wave 1 scorecard totals 1,655,730 tokens for the wave
-that scenario replays. That figure is one observation of one wave, an estimate to be replaced by the pilot's measured
+that scenario replays. That is the Workflow's per-agent figure (each agent's last context size), not consumption;
+priced from recorded usage (`scripts/run-records.py --summary`) the same run cost about $22 at API prices. That figure is one observation of one wave, an estimate to be replaced by the pilot's measured
 drop. A configuration that changes the models, the effort or the number of fix rounds can spend a different amount.
 
 Plan in two steps, so the first spend is small:
