@@ -31,7 +31,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category correctness is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/migrations/0001_init.sql: `permit` has no date column; `issuance` has `filed_date`, nullable `issued_date`, `issued boolean not null`, so an unissued row is schema-valid. Live DataSF query on gzxm-jz5j grouped by issued_status: 151,677 of 151,677 rows are \"Issued\" (no unissued row exists). Spec 3.19 line 309 writes an issuance only for an application with a permit date. Live data.ca.gov query on APR Table A: APPLICATION_STATUS is Approved 156,845, Pending 85,584, Withdrawn 1,449, Disapproved 210, null 30 (sum 244,118, the spec's count).",
+        "evidence": "~/dev/warden/migrations/0001_init.sql: `permit` has no date column; `issuance` has `filed_date`, nullable `issued_date`, `issued boolean not null`, so an unissued row is schema-valid. Live DataSF query on gzxm-jz5j grouped by issued_status: 151,677 of 151,677 rows are \"Issued\" (no unissued row exists). Spec 3.19 line 309 writes an issuance only for an application with a permit date. Live data.ca.gov query on APR Table A: APPLICATION_STATUS is Approved 156,845, Pending 85,584, Withdrawn 1,449, Disapproved 210, null 30 (sum 244,118, the spec's count).",
         "reason": "The gap is real on both sides: SF's issuance dataset holds only issued permits and APR stores nothing for an unpermitted application, so `waiting` cannot be computed as written. Both find strings match once. Two things to carry forward, neither a reason to hold it: (1) APR Table A has an APPLICATION_STATUS column that 3.3 does not request, so \"still waiting\" will count approved-but-unpermitted, withdrawn and disapproved applications; (2) the SF fallback uses a review start date, not a filing date, and 3.5 must now also read `review_ok`, which its text and test list do not yet say."
       }
     },
@@ -74,7 +74,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category correctness is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/src/lib/stats/compute.ts: `windowStart = minusMonths(asOf, ...)` with `date >= windowStart && date <= asOf`; clocks filter `r.addenda === 0` and take the median of `calendarDays`; no mean anywhere in the file. Live DataSF query on gzxm-jz5j, addenda 0: `calendar_days` differs from `date_diff_d(issued_date, filed_date)` in 148,306 of 148,308 rows; samples show calendar_days = difference + 1 (filed 2023-05-18, issued 2023-05-22, calendar_days 5). ADU-filtered rows include 168 with addenda above 0.",
+        "evidence": "~/dev/warden/src/lib/stats/compute.ts: `windowStart = minusMonths(asOf, ...)` with `date >= windowStart && date <= asOf`; clocks filter `r.addenda === 0` and take the median of `calendarDays`; no mean anywhere in the file. Live DataSF query on gzxm-jz5j, addenda 0: `calendar_days` differs from `date_diff_d(issued_date, filed_date)` in 148,306 of 148,308 rows; samples show calendar_days = difference + 1 (filed 2023-05-18, issued 2023-05-22, calendar_days 5). ADU-filtered rows include 168 with addenda above 0.",
         "reason": "Confirmed on live data: 3.5's `issued_date - filed_date` is one day under the `calendar_days` wave 2 reads on nearly every SF row, and the window start is a day off 1.12, so live step 2 and the golden check could not both pass. `computeProcessView` returns per-track medians only, so the 3.14 and step 2 edits are right. All four find strings match once. Side note: 3.19 stores APR `calendar_days` as the plain difference, so SF (inclusive) and APR differ by one day in convention."
       }
     },
@@ -102,7 +102,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category correctness is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "Spec line 292 (3.2): `replaceSummaries` throws, writing nothing, on a row with no `sourceIds`; line 308 (3.18): all rows go in one transaction. /Users/edan/dev/warden/src/lib/summaries/types.ts: `sourceIds` \"never empty\". 0003: `web.process_summary` hides a summary with no source. Live APR names: 534 jurisdictions times six kinds, most with empty 6-month windows.",
+        "evidence": "Spec line 292 (3.2): `replaceSummaries` throws, writing nothing, on a row with no `sourceIds`; line 308 (3.18): all rows go in one transaction. ~/dev/warden/src/lib/summaries/types.ts: `sourceIds` \"never empty\". 0003: `web.process_summary` hides a summary with no source. Live APR names: 534 jurisdictions times six kinds, most with empty 6-month windows.",
         "reason": "A producer that emits a row for an empty window has no source to cite, and one such row aborts the whole refresh. The edit is consistent with the view and the type. One follow-on to state: with no row for a zero count, 3.16's `headlineFor` must read a missing `waiting` row as 0."
       }
     },
@@ -196,8 +196,8 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category ownership is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/CONTRACT.md: shared list includes `vitest.config.ts` and `src/lib/db/*` (\"no task edits these\"); the wave 3 rows for 3.2, 3.12 and 3.13 carry no exception note, while 3.11 and 3.T do, and wave 2 marked pool.ts \"by exception\". /Users/edan/dev/warden/.claude/loop.local.json lists CONTRACT.md in readFirst.",
-        "reason": "The contradiction is real and the notes are cheap. Two gaps: the edits touch only the spec's task lines, so CONTRACT.md itself (what a worker reads first) and the spec's copy of the owner table still need the three notes; and /Users/edan/dev/agent-loop/claude/workflows/wave-loop.js `parseOwns` takes every backticked token in an Owns sentence as a path pattern, so writing `src/lib/db/*` in backticks inside 3.2's and 3.12's Owns would give each task the whole folder, the other's file included. Write that glob without backticks."
+        "evidence": "~/dev/warden/CONTRACT.md: shared list includes `vitest.config.ts` and `src/lib/db/*` (\"no task edits these\"); the wave 3 rows for 3.2, 3.12 and 3.13 carry no exception note, while 3.11 and 3.T do, and wave 2 marked pool.ts \"by exception\". ~/dev/warden/.claude/loop.local.json lists CONTRACT.md in readFirst.",
+        "reason": "The contradiction is real and the notes are cheap. Two gaps: the edits touch only the spec's task lines, so CONTRACT.md itself (what a worker reads first) and the spec's copy of the owner table still need the three notes; and ~/dev/agent-loop/claude/workflows/wave-loop.js `parseOwns` takes every backticked token in an Owns sentence as a path pattern, so writing `src/lib/db/*` in backticks inside 3.2's and 3.12's Owns would give each task the whole folder, the other's file included. Write that glob without backticks."
       }
     },
     {
@@ -246,7 +246,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category dependency is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/src/lib/stats/process.ts calls `computeProcessView` with no names; src/lib/stats/process.test.ts lines 176 to 177 assert `name: 'Planning'` and `'Building Inspection'`. Grep for DEPARTMENT_NAMES: also imported by src/importers/reviews.ts, src/lib/stats/compute.test.ts (line 5) and test/schema.test.ts (line 4, Edan's file per CONTRACT.md).",
+        "evidence": "~/dev/warden/src/lib/stats/process.ts calls `computeProcessView` with no names; src/lib/stats/process.test.ts lines 176 to 177 assert `name: 'Planning'` and `'Building Inspection'`. Grep for DEPARTMENT_NAMES: also imported by src/importers/reviews.ts, src/lib/stats/compute.test.ts (line 5) and test/schema.test.ts (line 4, Edan's file per CONTRACT.md).",
         "reason": "Confirmed, and wider than stated: deleting the constant in 3.21 breaks process.test.ts and test/schema.test.ts, neither owned by 3.21. Keeping it as the default until the tail is right. The edit is incomplete in one place: when 3.T deletes the constant it must also change compute.test.ts (3.21's) and test/schema.test.ts (Edan's), which import it, and 3.T's Owns gains only compute.ts. Add those two files to 3.T, or the tail stops on files outside its lane."
       }
     },
@@ -261,7 +261,7 @@
       "reverseCost": "One revert PR; the stub is one file.",
       "wouldBeWrongIf": "scripts/refresh-summaries.ts exists on a branch not merged to main (it does not on main today).",
       "text": "package.json on main already runs `tsx scripts/refresh-summaries.ts` after `import:reviews`, `import:issuance`, `provenance` and `import:facts`, but that file does not exist until 3.18 merges. Every one of those commands now exits non-zero after doing its work (the importer succeeds, then 'cannot find module'), and the same holds in the weekly workflow of 3.11 if it lands first. Resolution: a one-line stub script (prints a line, exits 0) in the session's contract work, replaced by 3.18.",
-      "evidence": "package.json: `\"import:reviews\": \"tsx scripts/import-reviews.ts && tsx scripts/refresh-summaries.ts\"`; reading /Users/edan/dev/warden/scripts/refresh-summaries.ts: file does not exist. Spec: \"adds the `package.json` scripts of this wave\" in the contracts PR; 3.18 owns `scripts/refresh-summaries.ts`.",
+      "evidence": "package.json: `\"import:reviews\": \"tsx scripts/import-reviews.ts && tsx scripts/refresh-summaries.ts\"`; reading ~/dev/warden/scripts/refresh-summaries.ts: file does not exist. Spec: \"adds the `package.json` scripts of this wave\" in the contracts PR; 3.18 owns `scripts/refresh-summaries.ts`.",
       "dependsOn": [],
       "edits": [
         {
@@ -274,7 +274,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category ordering is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/package.json: `import:reviews`, `import:issuance`, `provenance`, `import:facts` and the new imports all end `&& tsx scripts/refresh-summaries.ts`; /Users/edan/dev/warden/scripts/ has no refresh-summaries.ts. PR #39's body says so itself: \"until then those commands fail after their import succeeds\".",
+        "evidence": "~/dev/warden/package.json: `import:reviews`, `import:issuance`, `provenance`, `import:facts` and the new imports all end `&& tsx scripts/refresh-summaries.ts`; ~/dev/warden/scripts/ has no refresh-summaries.ts. PR #39's body says so itself: \"until then those commands fail after their import succeeds\".",
         "reason": "Confirmed. A stub that exits 0 is safe because no page reads summaries until 3.26 to 3.29. The contracts PR is already merged, so this is a follow-up session PR, and the stub sits on 3.18's path, which 3.18 then replaces."
       }
     },
@@ -302,7 +302,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category correctness is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/scripts/provenance.ts header: \"Exit 0 when the check ran, 2 when it could not run\"; it exits 0 when it quarantines. /Users/edan/dev/warden/src/checks/provenance.ts inserts each quarantine row by row with no transaction, and `supabaseStore` throws on a non-404 error. 0003's trigger bumps the epoch on each such insert.",
+        "evidence": "~/dev/warden/scripts/provenance.ts header: \"Exit 0 when the check ran, 2 when it could not run\"; it exits 0 when it quarantines. ~/dev/warden/src/checks/provenance.ts inserts each quarantine row by row with no transaction, and `supabaseStore` throws on a non-404 error. 0003's trigger bumps the epoch on each such insert.",
         "reason": "The stated trigger (non-zero on quarantine) is not today's behaviour, and the recommendation says so. The same harm does occur another way: a run that quarantines some rows and then fails on a Storage error exits 2, the epoch has moved, and `&&` skips the refresh, hiding every summary. Running the refresh whatever the exit code fixes that. package.json is session-owned and needs the matching change."
       }
     },
@@ -513,10 +513,10 @@
         }
       ],
       "decision": "ask",
-      "reason": "adversary disagree: The blank counts are almost all Jan 2014 to mid 2016, when CDSS did not publish the column at all; 3.7 reads only the last 12 months and the latest month, where no count is blank and the two rates never fall in different months. The recommendation's own wouldBeWrongIf (the exemption goes unused) is close to met. The edit also exempts every rate from the minimum of 5 and adds a \"Count not published\" list that neither 3.27 nor the session-owned `Ranking` type has. The same-month rule for `second` is harmless and worth keeping alone; the rest is Edan's call on a small-count rule. (Downloaded the CDSS workbook (12,557,967 bytes, 200) and read sheet Monthly with openpyxl. County rows since Jan 2014: 30-day blank 68, expedited blank 1,808, Applications Received blank 1,817. Rows with a 30-day value and a blank count by year: 2014 696, 2015 696, 2016 348, 2019 3, 2020 3, 2021 8, 2022 1, 2023 4, and none in 2024 to 2026. Mar to Sep 2026: all 58 counties have 30-day, expedited and count; Oct 2026 rows are all blank. Counties whose newest 30-day month differs from their newest expedited month: 0 of 58. /Users/edan/dev/warden/src/lib/web/types.ts `Ranking` has four lists and no \"Count not published\".)",
+      "reason": "adversary disagree: The blank counts are almost all Jan 2014 to mid 2016, when CDSS did not publish the column at all; 3.7 reads only the last 12 months and the latest month, where no count is blank and the two rates never fall in different months. The recommendation's own wouldBeWrongIf (the exemption goes unused) is close to met. The edit also exempts every rate from the minimum of 5 and adds a \"Count not published\" list that neither 3.27 nor the session-owned `Ranking` type has. The same-month rule for `second` is harmless and worth keeping alone; the rest is Edan's call on a small-count rule. (Downloaded the CDSS workbook (12,557,967 bytes, 200) and read sheet Monthly with openpyxl. County rows since Jan 2014: 30-day blank 68, expedited blank 1,808, Applications Received blank 1,817. Rows with a 30-day value and a blank count by year: 2014 696, 2015 696, 2016 348, 2019 3, 2020 3, 2021 8, 2022 1, 2023 4, and none in 2024 to 2026. Mar to Sep 2026: all 58 counties have 30-day, expedited and count; Oct 2026 rows are all blank. Counties whose newest 30-day month differs from their newest expedited month: 0 of 58. ~/dev/warden/src/lib/web/types.ts `Ranking` has four lists and no \"Count not published\".)",
       "adversary": {
         "verdict": "disagree",
-        "evidence": "Downloaded the CDSS workbook (12,557,967 bytes, 200) and read sheet Monthly with openpyxl. County rows since Jan 2014: 30-day blank 68, expedited blank 1,808, Applications Received blank 1,817. Rows with a 30-day value and a blank count by year: 2014 696, 2015 696, 2016 348, 2019 3, 2020 3, 2021 8, 2022 1, 2023 4, and none in 2024 to 2026. Mar to Sep 2026: all 58 counties have 30-day, expedited and count; Oct 2026 rows are all blank. Counties whose newest 30-day month differs from their newest expedited month: 0 of 58. /Users/edan/dev/warden/src/lib/web/types.ts `Ranking` has four lists and no \"Count not published\".",
+        "evidence": "Downloaded the CDSS workbook (12,557,967 bytes, 200) and read sheet Monthly with openpyxl. County rows since Jan 2014: 30-day blank 68, expedited blank 1,808, Applications Received blank 1,817. Rows with a 30-day value and a blank count by year: 2014 696, 2015 696, 2016 348, 2019 3, 2020 3, 2021 8, 2022 1, 2023 4, and none in 2024 to 2026. Mar to Sep 2026: all 58 counties have 30-day, expedited and count; Oct 2026 rows are all blank. Counties whose newest 30-day month differs from their newest expedited month: 0 of 58. ~/dev/warden/src/lib/web/types.ts `Ranking` has four lists and no \"Count not published\".",
         "reason": "The blank counts are almost all Jan 2014 to mid 2016, when CDSS did not publish the column at all; 3.7 reads only the last 12 months and the latest month, where no count is blank and the two rates never fall in different months. The recommendation's own wouldBeWrongIf (the exemption goes unused) is close to met. The edit also exempts every rate from the minimum of 5 and adds a \"Count not published\" list that neither 3.27 nor the session-owned `Ranking` type has. The same-month rule for `second` is harmless and worth keeping alone; the rest is Edan's call on a small-count rule."
       }
     },
@@ -604,10 +604,10 @@
         }
       ],
       "decision": "ask",
-      "reason": "envelope: not reversible by one revert PR or one config edit; category schema_migration is human-only; adversary block: The edit rewrites 0003 \"before it is applied\", but the repository's record says 0003 is already live. The runner would never re-run it, so tests (PGlite, built from the files) would get the new trigger while production keeps the old one, and a test could then assert behaviour production does not have. The substance is sound (no summary is built from a fact), but it has to be a new migration 0004 with `create or replace function`, approved by Edan as a schema change. (PR #39's body (merged 2026-11-16T07:32Z): \"Not in this PR: applying migrations (0001 to 0003 are already live)\"; PR #37 (0003) is merged. /Users/edan/dev/warden/src/lib/db/migrate.ts skips any file whose name is in `schema_migrations`. /Users/edan/dev/warden/.claude/loop.local.json workerNotes: migrations 0001 to 0003 \"are Edan's schema ... add none\". I could not confirm against the live database: a read-only query was denied by the permission system.)",
+      "reason": "envelope: not reversible by one revert PR or one config edit; category schema_migration is human-only; adversary block: The edit rewrites 0003 \"before it is applied\", but the repository's record says 0003 is already live. The runner would never re-run it, so tests (PGlite, built from the files) would get the new trigger while production keeps the old one, and a test could then assert behaviour production does not have. The substance is sound (no summary is built from a fact), but it has to be a new migration 0004 with `create or replace function`, approved by Edan as a schema change. (PR #39's body (merged 2026-11-16T07:32Z): \"Not in this PR: applying migrations (0001 to 0003 are already live)\"; PR #37 (0003) is merged. ~/dev/warden/src/lib/db/migrate.ts skips any file whose name is in `schema_migrations`. ~/dev/warden/.claude/loop.local.json workerNotes: migrations 0001 to 0003 \"are Edan's schema ... add none\". I could not confirm against the live database: a read-only query was denied by the permission system.)",
       "adversary": {
         "verdict": "block",
-        "evidence": "PR #39's body (merged 2026-11-16T07:32Z): \"Not in this PR: applying migrations (0001 to 0003 are already live)\"; PR #37 (0003) is merged. /Users/edan/dev/warden/src/lib/db/migrate.ts skips any file whose name is in `schema_migrations`. /Users/edan/dev/warden/.claude/loop.local.json workerNotes: migrations 0001 to 0003 \"are Edan's schema ... add none\". I could not confirm against the live database: a read-only query was denied by the permission system.",
+        "evidence": "PR #39's body (merged 2026-11-16T07:32Z): \"Not in this PR: applying migrations (0001 to 0003 are already live)\"; PR #37 (0003) is merged. ~/dev/warden/src/lib/db/migrate.ts skips any file whose name is in `schema_migrations`. ~/dev/warden/.claude/loop.local.json workerNotes: migrations 0001 to 0003 \"are Edan's schema ... add none\". I could not confirm against the live database: a read-only query was denied by the permission system.",
         "reason": "The edit rewrites 0003 \"before it is applied\", but the repository's record says 0003 is already live. The runner would never re-run it, so tests (PGlite, built from the files) would get the new trigger while production keeps the old one, and a test could then assert behaviour production does not have. The substance is sound (no summary is built from a fact), but it has to be a new migration 0004 with `create or replace function`, approved by Edan as a schema change."
       }
     },
@@ -788,7 +788,7 @@
       "reason": "envelope: category quota is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/src/lib/keenable.ts: `search` returns `response.results.slice(0, maxResults)`. Fetched https://docs.keenable.ai/credits.md: \"Prices are set per organization, so read what a call actually cost from the response\"; a separate `fetch.live` SKU applies when Keenable has no indexed copy. SDK 0.1.3 types (node_modules/keenable/dist/index.d.ts): `SearchResponse.raw` and `Page.raw` are \"the unmodified JSON object\", so `usage` is reachable; there is no typed `usage`. Callers of `search` and `fetchPage`: src/importers/page-facts.ts (3.25's) and its test.",
+        "evidence": "~/dev/warden/src/lib/keenable.ts: `search` returns `response.results.slice(0, maxResults)`. Fetched https://docs.keenable.ai/credits.md: \"Prices are set per organization, so read what a call actually cost from the response\"; a separate `fetch.live` SKU applies when Keenable has no indexed copy. SDK 0.1.3 types (node_modules/keenable/dist/index.d.ts): `SearchResponse.raw` and `Page.raw` are \"the unmodified JSON object\", so `usage` is reachable; there is no typed `usage`. Callers of `search` and `fetchPage`: src/importers/page-facts.ts (3.25's) and its test.",
         "reason": "Confirmed, and feasible through `raw`. Two conditions on the edit: the change must be additive, because `page-facts.ts` (3.25, in parallel) uses `search`'s result as an array and a changed return type breaks a file 3.24 does not own; and `src/lib/keenable.test.ts` should be named in backticks, since \"with its test\" is not a path the loop's owned-paths matcher sees."
       }
     },
@@ -821,7 +821,7 @@
       "reason": "envelope: category secret is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/.npmrc holds only `legacy-peer-deps=true` (no ignore-scripts); spec line 301 puts the five secrets in job-level `env` ahead of `npm ci`. /Users/edan/dev/warden/src/lib/env.ts leaves the environment alone when there is no `.env`, so step-level env works in CI.",
+        "evidence": "~/dev/warden/.npmrc holds only `legacy-peer-deps=true` (no ignore-scripts); spec line 301 puts the five secrets in job-level `env` ahead of `npm ci`. ~/dev/warden/src/lib/env.ts leaves the environment alone when there is no `.env`, so step-level env works in CI.",
         "reason": "Standard hardening and correct here: install scripts would otherwise run with the owner database login. If R21 is also applied, its final refresh step needs `DATABASE_URL`, `SITE_URL` and `REVALIDATE_SECRET` too, and this edit's \"import, seed and provenance steps only\" would exclude it; word the two together."
       }
     },
@@ -859,7 +859,7 @@
       "reason": "envelope: category quota is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/package.json: five imports and `provenance` each end with a refresh, so one workflow run of the seven steps refreshes six times. Spec line 292: `replaceSummaries` deletes and reinserts every row and link of the processes it covers.",
+        "evidence": "~/dev/warden/package.json: five imports and `provenance` each end with a refresh, so one workflow run of the seven steps refreshes six times. Spec line 292: `replaceSummaries` deletes and reinserts every row and link of the processes it covers.",
         "reason": "The arithmetic holds and the change is cheap. Two costs to state in the edit: any new quarantine of a stored row early in the run now hides every summary until the last step instead of for minutes; and a run cancelled at the 120-minute limit skips the final step under `!cancelled()`, leaving no refresh at all until the next run, so that step wants `if: always()`. The skip should also print a line."
       }
     },
@@ -889,7 +889,7 @@
       "reason": "envelope: category vendor_plan is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "PR #37 carries a Vercel bot comment with a preview deployment for the branch (`warden-git-schema-0003-hardening-...vercel.app`), so the project is linked to the repository, which the spike could not confirm. Spec line 302 (3.12): `siteDb()` reads only `WEB_DATABASE_URL` and throws in production without it. /Users/edan/dev/warden/src/lib/stats/process.ts (the live read path until 3.T) queries `review_ok`, `permit` and `fact_ok`, which the `warden_reader` role cannot read.",
+        "evidence": "PR #37 carries a Vercel bot comment with a preview deployment for the branch (`warden-git-schema-0003-hardening-...vercel.app`), so the project is linked to the repository, which the spike could not confirm. Spec line 302 (3.12): `siteDb()` reads only `WEB_DATABASE_URL` and throws in production without it. ~/dev/warden/src/lib/stats/process.ts (the live read path until 3.T) queries `review_ok`, `permit` and `fact_ok`, which the `warden_reader` role cannot read.",
         "reason": "Stronger than stated: once 3.12 merges, production either throws or, with `WEB_DATABASE_URL` set, runs the old read path as a role that gets permission denied on every raw table, until the tail lands. Pausing production deploys is the right default. One wording flaw: live step 12 checks the deployed site, so deploys cannot stay paused \"until step 12 has passed\"; re-enable after step 11 and run step 12 on the fresh deploy. It also needs a row in the human checklist."
       }
     },
@@ -919,7 +919,7 @@
       "reason": "envelope: touches fixed_decision; category legal is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "Workbook, Sep 2026 30-day shares: Lassen 79.3%, Plumas 86.7%, Merced 88.6% are the three lowest; /Users/edan/dev/warden/src/lib/tiers.ts placeholders put 80 to 89 at A and 70 to 79 at B. /Users/edan/dev/warden/docs/research/2026-11-15-process-survey.md row C1: \"CDSS flags counties below 90%\"; row S7: California's federal figure 86.35%.",
+        "evidence": "Workbook, Sep 2026 30-day shares: Lassen 79.3%, Plumas 86.7%, Merced 88.6% are the three lowest; ~/dev/warden/src/lib/tiers.ts placeholders put 80 to 89 at A and 70 to 79 at B. ~/dev/warden/docs/research/2026-11-15-process-survey.md row C1: \"CDSS flags counties below 90%\"; row S7: California's federal figure 86.35%.",
         "reason": "Concrete on today's data: Plumas and Merced would carry an A on the featured ranking while under the state's 90% line. Moving human step 8 ahead of live step 12 only changes when Edan sets cutoffs he already owns. Find matches once."
       }
     },
@@ -1126,8 +1126,8 @@
       "reason": "envelope: category secret is human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "/Users/edan/dev/warden/src/lib/db/ssl.ts: `DB_SSL = { rejectUnauthorized: false }`, with the comment that pinning Supabase's CA is the next step; every script and the pool use it. Spec 3.11 sends the owner `DATABASE_URL` from GitHub's runners.",
-        "reason": "Confirmed in code, and the code already names the fix. A human step is the missing piece. `ssl.ts` is session-owned, so the change is a session PR, and /Users/edan/dev/warden/test/db-tls.test.ts will need updating with it."
+        "evidence": "~/dev/warden/src/lib/db/ssl.ts: `DB_SSL = { rejectUnauthorized: false }`, with the comment that pinning Supabase's CA is the next step; every script and the pool use it. Spec 3.11 sends the owner `DATABASE_URL` from GitHub's runners.",
+        "reason": "Confirmed in code, and the code already names the fix. A human step is the missing piece. `ssl.ts` is session-owned, so the change is a session PR, and ~/dev/warden/test/db-tls.test.ts will need updating with it."
       }
     },
     {

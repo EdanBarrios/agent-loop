@@ -31,7 +31,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category ownership is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "grep getProcessView in /Users/edan/dev/warden src and test: sync callers at src/app/page.tsx:12, src/app/processes/[slug]/page.tsx:14, src/app/departments/[slug]/page.tsx:19, sync assertions at processes page.test.tsx:129-130, sync mocks at departments page.test.tsx:14 and test/wave1.test.ts:55,70,85; src/lib/view.ts:181 is a sync signature. CONTRACT.md: 'A task edits only the paths it owns; anything else is a stop'. I applied the edits to a scratch copy of the spec and ran agent-loop scripts/spec-lint.js and wave-args.js: lint OK, 2.T parsed with deps ['2.1'] only and 13 owned paths (lint warning).",
+        "evidence": "grep getProcessView in ~/dev/warden src and test: sync callers at src/app/page.tsx:12, src/app/processes/[slug]/page.tsx:14, src/app/departments/[slug]/page.tsx:19, sync assertions at processes page.test.tsx:129-130, sync mocks at departments page.test.tsx:14 and test/wave1.test.ts:55,70,85; src/lib/view.ts:181 is a sync signature. CONTRACT.md: 'A task edits only the paths it owns; anything else is a stop'. I applied the edits to a scratch copy of the spec and ran agent-loop scripts/spec-lint.js and wave-args.js: lint OK, 2.T parsed with deps ['2.1'] only and 13 owned paths (lint warning).",
         "reason": "Holds up: the async change breaks typecheck in files 2.T does not own. Three notes for whoever applies it. (1) spec-lint's DEPENDS regex does not read a range, so 'Depends on 2.1 to 2.7' parses as 2.1 alone; harmless because the tail waits for every task, but write the ids as a list. (2) '2.7' exists only if R3 is applied; otherwise it is 2.6. (3) CONTRACT.md's wave 2 row for 2.T needs the same paths."
       }
     },
@@ -170,7 +170,7 @@
       "reason": "inside the envelope: evidence given, reversible, no cost, touches no invariant or fixed decision, category data is not human-only",
       "adversary": {
         "verdict": "agree",
-        "evidence": "Reran in /Users/edan/dev/warden: pg-types parser 1082 on '2026-10-29' gives 2026-10-28T15:00:00.000Z under TZ=Asia/Tokyo, 2026-10-29T00:00:00.000Z under UTC and 2026-10-29T07:00:00.000Z under America/Los_Angeles. PGlite 0.5.13 under TZ=Asia/Tokyo returns 2026-10-29T00:00:00.000Z, and `::text` returns '2026-10-29'.",
+        "evidence": "Reran in ~/dev/warden: pg-types parser 1082 on '2026-10-29' gives 2026-10-28T15:00:00.000Z under TZ=Asia/Tokyo, 2026-10-29T00:00:00.000Z under UTC and 2026-10-29T07:00:00.000Z under America/Los_Angeles. PGlite 0.5.13 under TZ=Asia/Tokyo returns 2026-10-29T00:00:00.000Z, and `::text` returns '2026-10-29'.",
         "reason": "Holds up as stated: the two drivers differ, the PGlite tests cannot catch it, and selecting dates as text removes the difference."
       }
     },

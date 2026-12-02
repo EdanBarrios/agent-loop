@@ -20,4 +20,20 @@ describe('repo hygiene', () => {
     const out = execFileSync('git', ['-C', root, 'check-ignore', '--no-index', 'node_modules'], { encoding: 'utf8' });
     expect(out.trim()).toBe('node_modules');
   });
+
+  // Run records copied into docs/ carried absolute paths with a local username onto the public repo (found 2026-12-02).
+  // Tracked text names no home folder except the placeholder users the tests and docs use; write ~/ instead.
+  it('names no home folder but a placeholder user', () => {
+    const placeholders = new Set(['u', 'someone', 'alice']);
+    let out = '';
+    try {
+      // A home folder starts the path: /fake/home/x is not one.
+      const pattern = '(^|[^A-Za-z0-9._~/-])/(Users|home)/[A-Za-z0-9._-]+';
+      out = execFileSync('git', ['-C', root, 'grep', '-nIoE', pattern], { encoding: 'utf8' });
+    } catch (e) {
+      if ((e as { status?: number }).status !== 1) throw e; // git grep exits 1 when nothing matches
+    }
+    const hits = out.split('\n').filter((l) => l && !placeholders.has(l.slice(l.lastIndexOf('/') + 1)));
+    expect(hits).toEqual([]);
+  });
 });
