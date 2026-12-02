@@ -205,8 +205,14 @@ The result is `{ project, wave, gate, models, state, tasks, escalations, reality
 Save it as JSON in the session scratchpad, then write the scorecard:
 
 ```
-python3 -I ~/dev/agent-loop/scripts/loop-scorecard.py <wave> <date> <result.json>... [--escaped <n> | --escaped-from <escaped.json>] --out <scorecard path> > <scorecard path>
+python3 -I ~/dev/agent-loop/scripts/loop-scorecard.py <wave> <date> <result.json>... [--escaped <n> | --escaped-from <escaped.json>] [--records <run records dir>]... --out <scorecard path> > <scorecard path>
 ```
+
+Run `scripts/run-records.py` first and pass `--records` (2.5.2): each run's records directory
+(`<records dir>/<project>/<run id>`), one per result file in the same order, or the records root when the result files
+are named by run id (`wf_*.json`). The scorecard then adds a Cost section: API-equivalent dollars per role and per task,
+cost per merged task, and a `Total cost` signal. Without it the scorecard says the wave is not priced; its Tokens column
+is each agent's last context size, not what the wave spent.
 
 Several result files for one wave (a relaunch after an escalation) merge into one scorecard. `--escaped <n>` is the
 number of fix commits made after the wave that trace to a task it merged: defects the critic let through. Count them

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write a per-wave scorecard for the agent loop (Appendix C) from a Workflow output file.
 
-Usage: python3 -I scripts/loop-scorecard.py <wave> <date> <workflow-output.json>... [--out <path>] [--escaped <n> | --escaped-from <escaped.json>] > <path>
+Usage: python3 -I scripts/loop-scorecard.py <wave> <date> <workflow-output.json>... [--out <path>] [--escaped <n> | --escaped-from <escaped.json>] [--records <dir>]... > <path>
 
 Pass the path the scorecard is redirected to as --out, e.g. docs/<project>/<date>-wave-<wave>-loop.md. The script
 only reads it: the scorecards found beside it (earlier file names, *-wave-*-loop.md) give the median that the
@@ -46,6 +46,12 @@ writing the scorecard; they add to the critic's misses. Without it the scorecard
 From loop 2.3.0 the result also carries the critic's findings (each round record's `findings`, severity high, medium
 or low) and `integration`, the integration review of the whole wave's diff. The scorecard lists every high and
 medium finding of both.
+
+--records <dir> (2.5.2): the run records `scripts/run-records.py` wrote for these runs: each run's directory
+(<records>/<project>/<run id>, holding agents.jsonl), one per output file in the same order, or the records root,
+searched as <root>/*/<run id>/ when the output files are named by run id (wf_*.json). The scorecard then adds a Cost section (API-equivalent dollars per role and per task, cost per merged
+task) and a Total cost signal. Use it: the Tokens column is each agent's last context size as the Workflow reports it,
+not what the agent processed, so it is no measure of what a wave spent.
 
 `loopVersion` (wave-loop 2.2.0 and later) prints on the Date line; a run without it raises a LOOP VERSION flag,
 because an older wave-loop ran and the sections it does not record read as empty, not as zero.
@@ -279,6 +285,132 @@ def role_rows(agents, models):
             if triple not in mismatches:
                 mismatches.append(triple)
     return by_role, mismatches
+
+
+def find_records(paths, record_dirs):
+    """Agent records from run-records.py for the given output files: (agents, run ids found, run ids not found).
+    A directory holding agents.jsonl is one run, matched by its folder name or manifest runId, or else paired with the
+    output files in order when there is one run directory per output file; any other directory is a records root
+    searched as <root>/*/<run id>/."""
+    agents, found, missing = [], [], []
+    runs = [d for d in (os.path.expanduser(x) for x in record_dirs) if os.path.isfile(os.path.join(d, "agents.jsonl"))]
+    roots = [os.path.expanduser(x) for x in record_dirs if os.path.expanduser(x) not in runs]
+
+    def run_id_of(d):
+        try:
+            with open(os.path.join(d, "manifest.json"), encoding="utf-8") as f:
+                return json.load(f).get("runId") or os.path.basename(os.path.normpath(d))
+        except (OSError, ValueError, AttributeError):
+            return os.path.basename(os.path.normpath(d))
+
+    for i, p in enumerate(paths):
+        rid = os.path.basename(p)
+        rid = rid[:-5] if rid.endswith(".json") else rid
+        hit = next((d for d in runs if run_id_of(d) == rid), None)
+        if hit is None and len(runs) == len(paths):
+            hit = runs[i]
+            rid = run_id_of(hit)
+        if hit is None:
+            for root in roots:
+                cands = sorted(glob.glob(os.path.join(root, "*", rid, "agents.jsonl")))
+                if cands:
+                    hit = os.path.dirname(cands[0])
+                    break
+        if hit is None:
+            missing.append(rid)
+            continue
+        found.append(rid)
+        with open(os.path.join(hit, "agents.jsonl"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    a = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(a, dict):
+                    agents.append(a)
+    return agents, found, missing
+
+
+def agent_cost(a):
+    """(low, high) dollars of one agent record, or None when its model has no price. Records from run-records
+    extractor 1 carry cache5m and cache1h instead of low and high."""
+    c = a.get("cost")
+    if not isinstance(c, dict):
+        return None
+    low = c.get("low", c.get("cache5m"))
+    high = c.get("high", c.get("cache1h"))
+    if low is None:
+        return None
+    return float(low), float(high if high is not None else low)
+
+
+def money(low, high):
+    return f"${low:,.2f}" if round(low, 2) == round(high, 2) else f"${low:,.2f} to ${high:,.2f}"
+
+
+def cost_section(records, rows):
+    """The Cost section and the Total cost signal from find_records' result, or a pointer when none was given."""
+    if records is None:
+        return (["Not priced: run `scripts/run-records.py`, then pass `--records <records dir>` to add what the wave cost."],
+                "- Total cost: not priced (no --records given)")
+    agents, found, missing = records
+    lines = []
+    if not found:
+        lines.append("No run records found for " + ", ".join(missing) + ".")
+        return lines, "- Total cost: not priced (no run records found)"
+    by_role, by_task, unpriced = {}, {}, 0
+    tot = [0, 0, 0.0, 0.0]
+    task_ids = {r["id"] for r in rows}
+    for a in agents:
+        c = agent_cost(a)
+        if c is None:
+            if a.get("calls"):
+                unpriced += 1
+            continue
+        role = a.get("role") or "?"
+        task = a.get("task") if a.get("task") in task_ids else None
+        for key, table in ((role, by_role), (task, by_task)):
+            r = table.setdefault(key, [0, 0, 0.0, 0.0])
+            r[0] += 1
+            r[1] += a.get("calls") or 0
+            r[2] += c[0]
+            r[3] += c[1]
+        tot[0] += 1
+        tot[1] += a.get("calls") or 0
+        tot[2] += c[0]
+        tot[3] += c[1]
+    lines.append(f"From the run records of {', '.join(found)} (`scripts/run-records.py`): API-equivalent dollars, each cache "
+                 "write at the rate its call recorded. A range means some calls recorded no 5-minute/1-hour split.")
+    lines.append("")
+    lines.append("| Role | Agents | API calls | Cost | Share |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    share = lambda x: f"{100 * x / tot[2]:.0f}%" if tot[2] else "n/a"
+    for role, r in sorted(by_role.items(), key=lambda kv: -kv[1][2]):
+        lines.append(f"| {role} | {r[0]} | {r[1]:,} | {money(r[2], r[3])} | {share(r[2])} |")
+    lines.append(f"| **Total** | {tot[0]} | {tot[1]:,} | {money(tot[2], tot[3])} | 100% |")
+    lines.append("")
+    lines.append("| Task | Agents | Cost | Merged |")
+    lines.append("| --- | --- | --- | --- |")
+    merged = {r["id"]: r["merged"] for r in rows}
+    for tid in sorted((t for t in by_task if t is not None), key=str):
+        r = by_task[tid]
+        lines.append(f"| {cell(tid)} | {r[0]} | {money(r[2], r[3])} | {'yes' if merged.get(tid) else 'no'} |")
+    if None in by_task:
+        r = by_task[None]
+        lines.append(f"| (no task: preflight, integration, other) | {r[0]} | {money(r[2], r[3])} | |")
+    lines.append("")
+    started = sum(1 for r in rows if r["started"])
+    merged_n = sum(1 for r in rows if r["merged"])
+    if started:
+        lines.append(f"- Cost per started task: {money(tot[2] / started, tot[3] / started)} ({started} started)")
+    if merged_n:
+        lines.append(f"- Cost per merged task: {money(tot[2] / merged_n, tot[3] / merged_n)} ({merged_n} merged)")
+    if unpriced:
+        lines.append(f"- Not priced: {unpriced} agent(s) on a model with no price; their cost is left out.")
+    if missing:
+        lines.append("- No run records for: " + ", ".join(missing) + "; the cost covers the other runs only.")
+    signal = f"- Total cost: {money(tot[2], tot[3])} (run records" + (f"; {len(missing)} run(s) missing)" if missing else ")")
+    return lines, signal
 
 
 def ordered_roles(by_role):
@@ -516,7 +648,7 @@ def decision_rule(rows, attributed, high_findings):
     return out
 
 
-def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None):
+def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None, records=None):
     result, agents = merge_results(paths)
     runs = len(paths)
 
@@ -639,6 +771,14 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None):
         served = ", ".join(sorted(r["served"]))
         out.append(f"| {role} | {requested} | {served} | {r['runs']} | {r['tokens']:,} | {share:.0f}% | {r['minutes']:.1f} |")
     out.append("")
+    out.append("Tokens are each agent's last context size as the Workflow reports it, not what it processed; the Cost section")
+    out.append("prices what the wave spent.")
+    out.append("")
+    out.append("## Cost")
+    out.append("")
+    cost_lines, cost_signal = cost_section(find_records(paths, records) if records else None, rows)
+    out.extend(cost_lines)
+    out.append("")
     out.append("## Decision ledger")
     out.append("")
     decisions = result["decisions"]
@@ -695,6 +835,7 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None):
         out.append(f"- Escaped file: {ignored_note(ignored)}")
     out.append(f"- Merge failures: {merge_failures}")
     out.append(f"- Escalations: {len(escalations)}" + ("" if not escalations else " (" + "; ".join(f"{e.get('task')}: {e.get('what')}" for e in escalations) + ")"))
+    out.append(cost_signal)
     out.append(f"- Total tokens: {total_tokens:,}")
     out.append(f"- Total agent minutes: {total_minutes:.1f}")
     out.append(token_line)
@@ -894,6 +1035,7 @@ def parse_args(argv):
     out_path = None
     escaped = None
     escaped_from = None
+    records = []
     rest = []
     it = iter(argv)
     for a in it:
@@ -915,15 +1057,24 @@ def parse_args(argv):
                 sys.exit("--out needs a path")
         elif a.startswith("--out="):
             out_path = a[len("--out="):]
+        elif a == "--records":
+            d = next(it, None)
+            if not d:
+                sys.exit("--records needs a directory")
+            records.append(d)
+        elif a.startswith("--records="):
+            records.append(a[len("--records="):])
         else:
             rest.append(a)
     if escaped is not None and escaped_from is not None:
         sys.exit("--escaped and --escaped-from cannot be used together: --escaped gives one count, --escaped-from one per task")
-    return rest, out_path, escaped, escaped_from
+    return rest, out_path, escaped, escaped_from, records
 
 
 if __name__ == "__main__":
-    args, out_path, escaped, escaped_from = parse_args(sys.argv[1:])
+    args, out_path, escaped, escaped_from, records = parse_args(sys.argv[1:])
+    if records and ("--pool" in sys.argv[1:] or "--timings" in sys.argv[1:]):
+        sys.exit("--records adds a Cost section to a wave scorecard; it does not work with --pool or --timings")
     if "--pool" in sys.argv[1:]:
         if not args or escaped is not None:
             sys.exit(__doc__)
@@ -936,4 +1087,4 @@ if __name__ == "__main__":
         sys.exit(0)
     if len(args) < 3:
         sys.exit(__doc__)
-    main(args[0], args[1], args[2:], out_path, escaped, escaped_from)
+    main(args[0], args[1], args[2:], out_path, escaped, escaped_from, records)
