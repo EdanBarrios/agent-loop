@@ -241,3 +241,56 @@ describe('wave-args budget', { timeout: 120_000 }, () => {
     expect(real.stderr).toContain('estimated 4.5M tokens for 3 tasks');
   });
 });
+
+// 2.5.3: a dollar estimate from scorecards written with loop-scorecard.py --records.
+describe('wave-args cost estimate', () => {
+  const card = (tasks: number, tokens: number, cost?: string) => [
+    '# Wave', '', '## Tasks', '', '| Task | PR |', '| --- | --- |',
+    ...Array.from({ length: tasks }, (_, i) => `| ${i + 1} | #${i} |`),
+    '', '## Signals', '', ...(cost ? [`- Total cost: ${cost}`] : []), `- Total tokens: ${tokens.toLocaleString('en-US')}`, '',
+  ].join('\n');
+
+  it('is the median dollars per task of the newest three priced scorecards, times the wave tasks', () => {
+    const r = waveArgs({ project, specText: SPEC, wave: '1', scorecards: [
+      { name: '2026-11-09-wave-0-loop.md', text: card(2, 1_000_000, '$100.00 (run records)') }, // older than the newest three
+      { name: '2026-11-10-wave-1-loop.md', text: card(4, 1_000_000, '$20.00 (run records)') },  // $5 a task
+      { name: '2026-11-11-wave-2-loop.md', text: card(2, 1_000_000) },                          // not priced: tokens only
+      { name: '2026-11-12-wave-3-loop.md', text: card(5, 1_000_000, '$1,250.50 to $1,300.00 (run records)') }, // low end
+      { name: '2026-11-13-wave-4-loop.md', text: card(2, 1_000_000, '$12.00 (run records; 1 agent(s) unpriced, left out)') },
+    ] });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.args.budget.cost.basis.map((b: { file: string }) => b.file)).toEqual([
+      '2026-11-13-wave-4-loop.md', '2026-11-12-wave-3-loop.md', '2026-11-10-wave-1-loop.md',
+    ]);
+    // Per task: 6, 250.1 and 5; the median is 6, times 3 tasks.
+    expect(r.args.budget.cost.costPerTask).toBe(6);
+    expect(r.args.budget.cost.estimateUsd).toBe(18);
+    expect(r.args.budget.estimate).toBeGreaterThan(0); // the token estimate is still there
+  });
+
+  it('adds no cost key when no scorecard is priced, and ignores "not priced" signals', () => {
+    const r = waveArgs({ project, specText: SPEC, wave: '1', scorecards: [
+      { name: '2026-11-10-wave-1-loop.md', text: card(2, 1_000_000, 'not priced (no --records given)') },
+    ] });
+    expect(r.ok && r.args.budget).not.toHaveProperty('cost');
+  });
+
+  it('CLI: prints the dollar estimate after the token estimate', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'wave-args-cost-'));
+    mkdirSync(join(repo, '.claude'));
+    mkdirSync(join(repo, 'docs'));
+    mkdirSync(join(repo, 'cards'));
+    writeFileSync(join(repo, '.claude', 'loop.local.json'), JSON.stringify(project));
+    writeFileSync(join(repo, 'docs', 'spec.md'), SPEC);
+    writeFileSync(join(repo, 'cards', '2026-11-10-wave-1-loop.md'), card(4, 2_000_000, '$10.00 (run records)'));
+    let out = '';
+    let err = '';
+    expect(main(['node', script, '--repo', repo, '--wave', '1', '--scorecards', 'cards'], { out: (s: string) => (out += s), err: (s: string) => (err += s) })).toBe(0);
+    expect(JSON.parse(out).budget.cost.estimateUsd).toBe(7.5);
+    expect(err).toBe(
+      'wave-args: estimated 1.5M tokens for 3 tasks (median of 2026-11-10-wave-1-loop.md)\n' +
+      'wave-args: estimated $7.50 at API prices for 3 tasks (median of 2026-11-10-wave-1-loop.md)\n',
+    );
+  });
+});
