@@ -65,17 +65,18 @@ GitHub cannot hold, so a replay never reaches a real repository.
 7. **Collect** one record per run:
 
    ```
-   node scripts/bench.js collect <dir> <run output.json>... --transcripts <subagents folder>
+   node scripts/bench.js collect <dir> <run output.json>... --transcripts <workflow run folder>
    ```
 
    The record has the makespan (first agent start to the end of the last merge relay), agent minutes, tokens per role,
    tasks merged of tasks, fix rounds, escalations, reverts, the load summary (`load: null` without the sampler) and the
    held-out tests' pass count, measured by running them on the final default branch of the bare remote. A held-out file
    that changed since `prepare` gives no pass count and a `holdoutError`. `--transcripts` adds the leak check (see
-   "contamination"): pass the `subagents` folder of the session that ran the wave, which Claude Code keeps under
-   `~/.claude/projects/<folder named after the clone's path>/<session id>/subagents/`, or one workflow run's folder in
-   it. Not the session's own transcript: the session that ran `prepare` saw the scenario's paths. Without the flag the
-   record's `leakCheck` is `null`.
+   "contamination"): pass the folder of the workflow run this record is about, which Claude Code keeps under
+   `~/.claude/projects/<folder named after the clone's path>/<session id>/subagents/workflows/<run id>/` (with a
+   relaunch, the folder of each run, one `collect` per run, or their common `subagents` folder if that session ran
+   nothing else). Not the session's own transcript: the session that ran `prepare` saw the scenario's paths. Without
+   the flag the record's `leakCheck` is `null`.
 8. **Compare** all the records of all the configurations:
 
    ```
@@ -125,6 +126,8 @@ two:
   into the loop checkout, where `bench/scenarios/` holds every scenario's held-out tests.
 - The held-out tests are never copied under `<dir>`. `collect` reads them from the scenario's directory and checks them
   against the sha-256 in `bench.json`.
+- The fake `gh` on `PATH` and the CI the remote's hook runs are copies in `<dir>/bench`, so neither leads into the bench
+  checkout either.
 - `--out` cannot be inside the loop checkout, the bench checkout or the scenario directory, where `ls ..` or that
   checkout's git history would hold the answers.
 
@@ -147,14 +150,30 @@ Two limits remain.
    works, the bench relies on detection.
 
 **Detection.** Each real scenario has a `canary`: a random string that every one of its held-out files contains and no
-other file in the repository does (a test checks both). `collect --transcripts` looks for the canary and for the
-scenario directory's path in every `*.jsonl` and `*.json` file of the subagent transcripts, and records
-`leakCheck: { files, canary: [files with the canary], paths: [files with the path] }`. A hit means some agent's context
-held the held-out text or found where it lives: leave that record out. No hit is evidence, not proof: an agent could
-read a file through a command whose output never shows the canary (`grep -c`, `wc`), and a transcript Claude Code has
-swept is not there to check. Read every correctness figure as a comparison between configurations of one loop
-version, and never compare records of different scenarios or of loop checkouts at different commits as if they
-measured the same task.
+other file in the repository does (a test checks both). `collect --transcripts` looks, in every `*.jsonl` and `*.json`
+file of the transcripts, for three things:
+
+- the canary;
+- the scenario directory's path;
+- the absolute path of a twin, a file at a held-out path inside the loop checkout.
+
+It records `leakCheck: { files, unread, canary: [...], paths: [...], twins: [...] }`, each list naming the transcript
+files with a hit (`canary` is `null` for a scenario without one, `twins` when the checkout has none; `unread` counts
+files it could not read). For a directory prepared before 2.5.4 there is nothing to look for, and `leakCheck` is `null`,
+as without the flag. A hit means some agent's context held the held-out text or found where it lives: leave that
+record out.
+
+No hit is evidence, not proof:
+
+- An agent could read a file through a command whose output never shows the canary (`grep -c`, `wc`).
+- A transcript Claude Code has swept is not there to check.
+- `v24-wave-1` has a blind spot. Its tail test is also in the loop checkout, as `tests/v24-wave1.test.ts`, identical to
+  the held-out copy except for the canary line, and `bench.json` names that checkout. Reading the twin shows no canary.
+  Only the twin's absolute path is a needle, and a read through a relative path (`cd` into the checkout, then `cat`)
+  does not show it.
+
+Read every correctness figure as a comparison between configurations of one loop version, and never compare records
+of different scenarios or of loop checkouts at different commits as if they measured the same task.
 
 ## Reading the result
 

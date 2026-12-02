@@ -337,7 +337,7 @@ describe('run-records pricing, redaction and bad input', () => {
   });
 
   // Runs after the --force above: E3's record has one agent (z1) and z2 is gone.
-  it.skipIf(process.getuid?.() === 0)('marks a kept record by replacing its manifest, and warns instead of stopping when it cannot', async () => {
+  it('marks a kept record by replacing its manifest, and warns instead of stopping when it cannot', async () => {
     const src = join(sessB, 'subagents', 'workflows', E3);
     const dest = join(out2, 'edge', E3);
     const manifest = join(dest, 'manifest.json');
@@ -350,15 +350,23 @@ describe('run-records pricing, redaction and bad input', () => {
     expect(r.stderr).not.toContain('could not mark');
     expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ keptFuller: 0, unchanged: 3 });
     // A records directory that cannot be written: the run is still kept, with a warning, and the extraction goes on.
+    // (Root can write into a 0o555 directory; the probe says whether this run can test the warning at all.)
     chmodSync(dest, 0o555);
+    let writable = true;
     try {
+      try {
+        writeFileSync(join(dest, 'probe'), '');
+        rmSync(join(dest, 'probe'));
+      } catch {
+        writable = false;
+      }
       appendFileSync(join(src, 'journal.jsonl'), jsonl([{ type: 'note' }]));
       r = await extract();
     } finally {
       chmodSync(dest, 0o755);
     }
     expect(JSON.parse(r.stdout)).toMatchObject({ extracted: 0, keptFuller: 1, unchanged: 2 });
-    expect(r.stderr).toContain('could not mark');
+    if (!writable) expect(r.stderr).toContain('could not mark');
     expect(JSON.parse(readFileSync(manifest, 'utf8')).agents).toBe(1);
     expect(readdirSync(dest).filter((n) => n.includes('.tmp-'))).toEqual([]);
   });

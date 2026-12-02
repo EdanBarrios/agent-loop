@@ -4,7 +4,8 @@
 //   { scenario, config, loop: { commit, version }, ciJobs, makespanMs, agentMinutes, tokens: { total, perRole },
 //     tasks: { merged, total }, fixRounds, escalations, reverts, holdout: { passed, total } | null,
 //     load: { samples, mean, max } | null, agents, outputs }
-// (collect adds holdoutError when the holdout could not be measured, and leakCheck: { files, canary, paths } | null)
+// (collect adds holdoutError when the holdout could not be measured, and leakCheck: { files, unread, canary, paths,
+// twins } | null)
 // and `config` is the key of bench/scenario.js (configKey): records with the same key pool, others never do. compare
 // counts, per config, the records whose leak check ran and those where it found something.
 //
@@ -264,9 +265,11 @@ export function compareRecords(records) {
         metrics[m.name] = shown;
       } else metrics[m.name] = null;
     }
-    // Records collected with --transcripts, and how many of them found the canary or the scenario's path.
+    // Records whose leak check ran (collected with --transcripts, with something to look for), and how many of them
+    // found the canary, the scenario's path or a twin's path.
     const checked = rs.filter((r) => r.leakCheck && Array.isArray(r.leakCheck.paths));
-    const hit = checked.filter((r) => r.leakCheck.paths.length > 0 || (r.leakCheck.canary?.length ?? 0) > 0);
+    const found = (xs) => (Array.isArray(xs) ? xs.length : 0) > 0;
+    const hit = checked.filter((r) => found(r.leakCheck.paths) || found(r.leakCheck.canary) || found(r.leakCheck.twins));
     const leakCheck = { checked: checked.length, withHits: hit.length };
     return { config, scenario: rs[0].scenario ?? null, loop: rs[0].loop ?? null, n: rs.length, leakCheck, metrics };
   });

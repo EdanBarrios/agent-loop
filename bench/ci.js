@@ -317,13 +317,15 @@ export async function runRun(stateDir, id, { remote } = {}) {
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 /**
- * Installs the post-receive hook in a bare remote. The hook strips git's own environment, calls this file's `hook`
- * command with the post-receive lines on stdin and always exits 0.
+ * Installs the post-receive hook in a bare remote. The hook strips git's own environment, calls the `hook` command of
+ * this file (or of `ciScript`, a copy of it: bench prepare copies it into the run directory) with the post-receive lines
+ * on stdin and always exits 0.
  * @param {string} remote the bare remote
  * @param {string} stateDir $BENCH_STATE
+ * @param {string} [ciScript] the ci.js the hook runs
  * @returns {string} the hook's path
  */
-export function installHook(remote, stateDir) {
+export function installHook(remote, stateDir, ciScript = SELF) {
   const hooks = join(resolve(remote), 'hooks');
   mkdirSync(hooks, { recursive: true });
   const path = join(hooks, 'post-receive');
@@ -331,7 +333,7 @@ export function installHook(remote, stateDir) {
     '#!/bin/sh',
     '# agent-loop bench: record one run per pushed sha, start a detached runner, never fail the push',
     'for v in $(env | sed -n \'s/^\\(GIT_[A-Za-z0-9_]*\\)=.*/\\1/p\'); do unset "$v"; done',
-    `${sq(process.execPath)} ${sq(SELF)} hook ${sq(resolve(stateDir))} ${sq(resolve(remote))}`,
+    `${sq(process.execPath)} ${sq(resolve(ciScript))} hook ${sq(resolve(stateDir))} ${sq(resolve(remote))}`,
     'exit 0',
     '',
   ].join('\n');

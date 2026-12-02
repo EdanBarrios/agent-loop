@@ -11,14 +11,15 @@
 // with `git push <sha>:refs/heads/main`, never `git clone --bare`, so no later commit, tag or refs/pull object comes
 // along), loop (a copy of the loop's install.sh, package.json, templates, claude and scripts, without test files, the
 // bench, the docs or git history), clone (a working clone of that remote, with that copy linked by its install.sh and a
-// loop.local.json), state (ci.json for bench/ci.js, runs, prs, load.jsonl), bin/gh (the fake gh), worktrees, and
+// loop.local.json), state (ci.json for bench/ci.js, runs, prs, load.jsonl), bench (copies of the fake gh and of ci.js,
+// which the remote's post-receive hook runs), bin/gh (a link to that gh), worktrees, and
 // bench.json (what doctor, sample and collect read: the holdout files' location and sha-256, not their text). It prints
 // the allow rules H7 needs and the environment of the session, and writes no settings file (invariant 6). Nothing here
 // stops an agent from reading a file by its absolute path: see BENCHMARK.md, "What it cannot tell you: contamination".
 // Reads or writes: writes-files.
 import { spawnSync } from 'node:child_process';
 import {
-  appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
+  appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync,
   statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -165,8 +166,11 @@ function loopInfo(loop) {
 
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-/** Whether `child` is `parent` or inside it (both resolved, symlinks followed where they exist). */
-function isInside(child, parent) {
+/**
+ * Whether `child` is `parent` or inside it. The longest existing prefix of each is resolved by the OS (symlinks
+ * followed, and the on-disk case on a case-insensitive file system); the rest is taken as written.
+ */
+export function isInside(child, parent) {
   const real = (p) => {
     let head = resolve(p);
     const tail = [];
@@ -174,29 +178,34 @@ function isInside(child, parent) {
       tail.unshift(basename(head));
       head = dirname(head);
     }
-    return join(realpathSync(head), ...tail);
+    return join(realpathSync.native(head), ...tail);
   };
   const rel = relative(real(parent), real(child));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || !(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
 }
 
 /**
  * Copies the parts of a loop checkout that a project links (LOOP_PARTS) to `dest`: no test file, no node_modules, no
- * link back into the checkout (links are copied as the files they point to). The bench, the docs, the tests and the git
- * history stay behind, so the clone's .claude links lead to nothing the scenario holds out.
+ * link back into the checkout (links are copied as the files they point to), and not scripts/bench.js, whose bench
+ * imports stay behind. The bench, the docs, the tests and the git history stay behind, so the clone's .claude links
+ * lead to nothing the scenario holds out.
  */
 export function copyLoop(loop, dest) {
   mkdirSync(dest, { recursive: true });
+  const benchCli = join(loop, 'scripts', 'bench.js');
   for (const part of LOOP_PARTS) {
     const src = join(loop, part);
     if (!existsSync(src)) continue;
     cpSync(src, join(dest, part), {
       recursive: true,
       dereference: true,
-      filter: (s) => basename(s) !== 'node_modules' && !/\.test\.[cm]?[jt]sx?$/.test(s),
+      filter: (s) => basename(s) !== 'node_modules' && !/\.test\.[cm]?[jt]sx?$/.test(s) && s !== benchCli,
     });
   }
 }
+
+/** The fake gh and the local CI, copied to <out>/bench so neither the PATH nor the remote's hook leads into a checkout. */
+const BENCH_TOOLS = [['bench/bin/gh', 'bin/gh'], ['bench/fake-gh.js', 'fake-gh.js'], ['bench/ci.js', 'ci.js']];
 
 // ---- prepare ----
 
@@ -286,9 +295,14 @@ export function prepare(ref, opts) {
   // 5. the local CI, the fake gh and the metadata
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'ci.json'), JSON.stringify({ install: full.install ?? '', check: full.check, mainCi: full.mainCi, remote }, null, 2) + '\n');
-  installHook(remote, state);
+  for (const [from, to] of BENCH_TOOLS) {
+    mkdirSync(dirname(join(out, 'bench', to)), { recursive: true });
+    cpSync(join(BENCH_ROOT, from), join(out, 'bench', to), { dereference: true });
+  }
+  chmodSync(join(out, 'bench', 'bin', 'gh'), 0o755);
+  installHook(remote, state, realpathSync(join(out, 'bench', 'ci.js'))); // ci.js runs only when argv[1] is its real path
   mkdirSync(join(out, 'bin'), { recursive: true });
-  symlinkSync(join(BENCH_ROOT, 'bench', 'bin', 'gh'), join(out, 'bin', 'gh'));
+  symlinkSync(join('..', 'bench', 'bin', 'gh'), join(out, 'bin', 'gh'));
   const holdout = { paths: holdoutPaths, total: sc.holdoutTotal ?? null, command: sc.holdoutCommand ?? null };
   const meta = {
     out, scenario: sc.name, scenarioFile, wave: sc.wave, baseSha: sc.baseSha, configKey: key, ciJobs, loop: { path: loop, ...loopId }, project: full,
@@ -468,15 +482,19 @@ export function runHoldout(dir, meta) {
 }
 
 /**
- * Looks for signs that an agent's context held the held-out tests or the scenario: the scenario's canary (a string only
- * its holdout files hold) and the scenario directory's path, in every *.jsonl and *.json file under `transcripts`.
- * Pass the directory of the bench session's subagent transcripts (see BENCHMARK.md): the session that ran prepare saw
- * those paths legitimately. A hit says some transcript holds that text. No hit says none does, not that no agent read
- * the files: only a sandbox stops the read itself.
+ * Looks for signs that an agent's context held the held-out tests or the scenario, in every *.jsonl and *.json file
+ * under `transcripts`: the scenario's canary (a string only its holdout files hold), the scenario directory's path, and
+ * the absolute path of a twin, a file at a holdout path inside the loop checkout (v24-wave-1's tail test is there,
+ * without the canary). The twin needle is weaker: a read through a relative path (`cd` there, then `cat`) does not show
+ * it. Pass one workflow run's folder of subagent transcripts (see BENCHMARK.md): the session that ran prepare saw those
+ * paths legitimately. A hit says some transcript holds that text. No hit says none does, not that no agent read the
+ * files: only a sandbox stops the read itself. A file that cannot be read (gone, or too large for one string) is
+ * counted in `unread` and skipped.
  * @param {object} meta bench.json
  * @param {string} transcripts a directory or one file
- * @returns {{ files: number, canary: string[] | null, paths: string[] }} file paths relative to `transcripts`;
- *   canary is null when the scenario has none
+ * @returns {{ files: number, unread: number, canary: string[] | null, paths: string[], twins: string[] | null } | null}
+ *   file paths relative to `transcripts`; canary is null when the scenario has none, twins when the checkout holds
+ *   none; the whole answer is null when there is nothing to look for (a directory prepared before 2.5.4)
  */
 export function leakCheck(meta, transcripts) {
   const root = resolve(transcripts);
@@ -503,22 +521,44 @@ export function leakCheck(meta, transcripts) {
       // a scenario directory that is gone: its path as recorded is the only form
     }
   }
+  const twinNeedles = meta.loop?.path
+    ? (meta.holdout?.paths ?? []).map((p) => join(meta.loop.path, p)).filter((p) => existsSync(p))
+    : [];
+  if (!canary && needles.length === 0 && twinNeedles.length === 0) return null;
   const files = [];
+  let unread = 0;
   const walk = (p) => {
-    const st = statSync(p);
+    let st;
+    try {
+      st = statSync(p);
+    } catch {
+      unread++;
+      return;
+    }
     if (st.isDirectory()) {
       for (const e of readdirSync(p, { withFileTypes: true })) if (!e.isSymbolicLink()) walk(join(p, e.name));
     } else if (/\.jsonl?$/.test(p)) files.push(p);
   };
   walk(root);
-  const hits = { canary: [], paths: [] };
+  const hits = { canary: [], paths: [], twins: [] };
+  let read = 0;
   for (const f of files) {
-    const text = readFileSync(f, 'utf8');
+    let text;
+    try {
+      text = readFileSync(f, 'utf8');
+    } catch {
+      unread++;
+      continue;
+    }
+    read++;
     const name = relative(root, f) || basename(f);
     if (canary && text.includes(canary)) hits.canary.push(name);
     if (needles.some((n) => text.includes(n))) hits.paths.push(name);
+    if (twinNeedles.some((n) => text.includes(n))) hits.twins.push(name);
   }
-  return { files: files.length, canary: canary ? hits.canary : null, paths: hits.paths };
+  return {
+    files: read, unread, canary: canary ? hits.canary : null, paths: hits.paths, twins: twinNeedles.length ? hits.twins : null,
+  };
 }
 
 /**
