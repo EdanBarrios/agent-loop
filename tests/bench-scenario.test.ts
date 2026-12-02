@@ -219,7 +219,7 @@ describe('prepare', () => {
     expect(files.filter((f) => /\.test\.[cm]?[jt]sx?$/.test(f) || f.includes('node_modules'))).toEqual([]);
     expect(files.filter((f) => lstatSync(f).isSymbolicLink())).toEqual([]);
     // the scripts import ../package.json and ../claude/lib, so both resolve inside the copy
-    expect(existsSync(join(out, 'clone', '.claude', 'scripts', '..', 'package.json'))).toBe(true);
+    expect(existsSync(join(dirname(realpathSync(join(out, 'clone', '.claude', 'scripts'))), 'package.json'))).toBe(true);
     expect(existsSync(join(copy, 'claude', 'lib', 'merge.js'))).toBe(true);
   });
 
