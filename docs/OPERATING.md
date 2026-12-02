@@ -86,8 +86,12 @@ stderr: the median tokens per task of the newest three usable scorecards times t
 A wave cannot spend tokens it is certain to waste, so compare the estimate with what is left of the usage window
 before you start; a wave that will hit the limit is better started after the reset. Without the flag, or with no
 usable scorecard, `budget` is `null` and nothing is printed. The scorecards' tokens are the Workflow's per-agent figure
-(each agent's last context size), so read the estimate as relative between waves, and the priced cost from
-`run-records.py --summary` (below) as the measure of what a wave spends.
+(each agent's last context size), so read the token estimate as relative between waves only. Since 2.5.3, when the
+scorecards were written with `--records` and carry a priced `Total cost: $x` signal, `budget.cost` is
+`{ costPerTask, estimateUsd, basis }`, the median dollars per task of the newest three priced scorecards times the
+wave's tasks, and a second stderr line prints `wave-args: estimated $<x> at API prices for <k> tasks (median of
+<files>)`. That is the figure to compare with what is left of the usage window: API-equivalent dollars track usage,
+context tokens do not. Unpriced scorecards add nothing to it; with none priced, `budget` has no `cost`.
 
 By hand: read `.claude/loop.local.json` in the repo and pass it whole as `args.project`:
 
@@ -339,11 +343,14 @@ messages sent in the session while the run was going). The session's human messa
 `<records dir>/_sessions/`. No prompts, tool output or file contents are kept, but `run.json` keeps the run's args and result (task
 text, the critic's evidence quotes), and secret-shaped strings are redacted. A run whose sources have not changed since
 its last extraction by the same extractor version and price table is skipped, so running it again is cheap; a record
-is never replaced by one built from fewer agent files (`--force` does both). Keep the records directory
+is never replaced by one built from fewer agent files (`--force` does both). Since 2.5.3 the session transcript counts
+toward "changed" only while a run is unfinished, so the runs of a session that is still open are not re-extracted on
+every call, and a record kept as the fuller one is reported once (`keptFuller`), then counted as unchanged. Keep the records directory
 out of public repositories: commands and agent texts name local paths and project details.
 
 The second form prints tokens and API-equivalent cost per role, each cache write at the rate its API call recorded
-(5-minute or 1-hour; a call that recorded no split is shown as a range). Use it, not the run file's tokens, to compare runs: a
+(5-minute or 1-hour; a call that recorded no split is shown as a range). Records written by extractor 1 (2.5.1 before
+its review fixes) priced every write as a range; the summary says so and `--force` re-extracts them exactly. Use it, not the run file's tokens, to compare runs: a
 Workflow agent's `tokens` is the size of its last API call's context, not what it processed, so it under-counts long
 agents (workers) many times over and over-weights short relays. It also works on a run that never finished, which has no
 run file for `loop-scorecard.py` to read.

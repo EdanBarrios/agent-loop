@@ -53,7 +53,7 @@ import re
 import sys
 from datetime import datetime, timezone
 
-VERSION = 2
+VERSION = 3
 # $ per million tokens: base input, 5-minute cache write, 1-hour cache write, cache read, output.
 # Source: platform.claude.com/docs/en/about-claude/pricing, read 2026-12-01. Haiku 5.5 has a second tier for prompts
 # over 100,000 tokens. A model not in the table gets cost null.
@@ -404,7 +404,9 @@ def extract(args):
         dest = os.path.join(out_root, slug(project or 'unknown'), run_id)
         agent_files = sorted(glob.glob(os.path.join(run_dir, 'agent-*.jsonl')))
         meta_files = sorted(glob.glob(os.path.join(run_dir, 'agent-*.meta.json')))
-        sig = source_signature([journal_path, run_path, session_path] + agent_files + meta_files)
+        # The session transcript counts only while the run is unfinished: it keeps growing for as long as the session
+        # lives, but once the run has ended the human messages inside its window no longer change.
+        sig = source_signature([journal_path, run_path] + ([] if run_file else [session_path]) + agent_files + meta_files)
         manifest_path = os.path.join(dest, 'manifest.json')
         if not args.force and os.path.exists(manifest_path):
             try:
@@ -412,11 +414,16 @@ def extract(args):
                     old = json.load(f)
             except (OSError, ValueError):
                 old = {}
-            if old.get('sourceSignature') == sig:
+            if sig in (old.get('sourceSignature'), old.get('keptAgainst')):
                 skipped += 1
                 continue
             if ((old.get('sources') or {}).get('agentFiles') or 0) > len(agent_files):
-                kept += 1  # Claude Code swept some agent files since: keep the fuller record
+                # Claude Code swept some agent files since: keep the fuller record, and remember the poorer sources so
+                # the next run counts this one as unchanged instead of reporting it again.
+                kept += 1
+                old['keptAgainst'] = sig
+                with open(manifest_path, 'w', encoding='utf-8') as f:
+                    json.dump(old, f, indent=1)
                 continue
         os.makedirs(dest, exist_ok=True)
         agents, timeline = [], []
@@ -481,7 +488,7 @@ def extract(args):
 def summary(dirs):
     roles, totals = {}, {'agents': 0, 'calls': 0, 'fresh': 0, 'cacheWrite': 0, 'cacheRead': 0, 'output': 0, 'minutes': 0.0,
                          'cacheWriteUnsplit': 0, 'low': 0.0, 'high': 0.0}
-    unpriced, human = 0, 0
+    unpriced, human, v1 = 0, 0, 0
     missing = [d for d in dirs if not os.path.isfile(os.path.join(d, 'agents.jsonl'))]
     for d in missing:
         print(f'run-records: no run record in {d}; left out', file=sys.stderr)
@@ -506,6 +513,8 @@ def summary(dirs):
                 row['high'] += c.get('high', c.get('cache1h')) or 0
             if a.get('calls') and not a.get('cost'):
                 unpriced += 1
+            if isinstance(a.get('cost'), dict) and 'low' not in a['cost']:
+                v1 += 1
     print(f'Runs: {len(dirs)}. Human messages during the runs: {human}.')
     print('Cost is API-equivalent $ at the prices of ' + PRICES_AS_OF + ', cache writes at the rate each call recorded.\n')
     head = ['role', 'agents', 'calls', 'fresh in', 'cache write', 'cache read', 'output', 'agent min', 'cost $', 'share']
@@ -519,6 +528,9 @@ def summary(dirs):
     if totals['cacheWriteUnsplit']:
         print(f"\n{totals['cacheWriteUnsplit']:,} cache-write tokens carry no 5-minute/1-hour split: their cost is a range"
               ' (all 5-minute to all 1-hour), and the share uses the 5-minute end.')
+    if v1:
+        print(f'\n{v1} agent(s) come from records written by extractor 1, which priced every cache write as a range from'
+              ' the 5-minute to the 1-hour rate; re-extract them with --force for exact figures.')
     if unpriced:
         print(f'\n{unpriced} agent(s) used a model with no price in the table; their cost is left out.')
 

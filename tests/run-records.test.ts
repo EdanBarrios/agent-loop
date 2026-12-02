@@ -152,6 +152,13 @@ describe('run-records extract', () => {
     expect(JSON.parse(await records(['--out', out, '--projects', projects]))).toMatchObject({ extracted: 0, unchanged: 2 });
   });
 
+  it('re-extracts a run that never finished when its session grows, but not a finished one', async () => {
+    appendFileSync(join(proj, 'sess1.jsonl'), jsonl([
+      { type: 'user', timestamp: '2026-12-01T12:00:00.000Z', message: { role: 'user', content: 'a later message' } },
+    ]));
+    expect(JSON.parse(await records(['--out', out, '--projects', projects]))).toMatchObject({ extracted: 1, unchanged: 1 });
+  });
+
   it('takes every run with --all, filed under unknown when no project is known', async () => {
     const all = join(scratch, 'all');
     expect(JSON.parse(await records(['--out', all, '--projects', projects, '--all']))).toMatchObject({ extracted: 3, notLoopRuns: 0 });
@@ -305,6 +312,17 @@ describe('run-records pricing, redaction and bad input', () => {
     rmSync(join(sessB, 'subagents', 'workflows', E3, 'agent-z2.jsonl'));
     expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ extracted: 0, keptFuller: 1, unchanged: 2 });
     expect(JSON.parse(readFileSync(join(out2, 'edge', E3, 'manifest.json'), 'utf8')).agents).toBe(2);
+    // The next run counts the kept record as unchanged instead of reporting it again.
+    expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ extracted: 0, keptFuller: 0, unchanged: 3 });
     expect(JSON.parse(await records(['--out', out2, '--projects', projects2, '--force']))).toMatchObject({ extracted: 3 });
+  });
+
+  it('explains the range of records written by extractor 1', async () => {
+    const d = join(scratch, 'v1-record');
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'agents.jsonl'), jsonl([{ role: 'worker', calls: 1, usage: {}, cost: { cache1h: 2, cache5m: 1 } }]));
+    const md = await records(['--summary', d]);
+    expect(md).toContain('| 1.00 to 2.00 |');
+    expect(md).toContain('1 agent(s) come from records written by extractor 1');
   });
 });

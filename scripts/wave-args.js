@@ -17,7 +17,11 @@
 // section); scorecards whose total is 0 or missing are skipped, then the newest three (by date prefix, then wave id as
 // text) are taken, and tokensPerTask is their median (the mean of two). estimate is tasks (the wave's, tail included)
 // times that, to the nearest thousand. The estimate is printed on stderr; with no usable scorecard budget is null and
-// nothing is printed.
+// nothing is printed. Those tokens are each agent's last context size, so the estimate is relative between waves only.
+// Since 2.5.3, when scorecards carry a priced "Total cost: $x" signal (loop-scorecard.py --records), budget also has
+// cost: { costPerTask, estimateUsd, basis }, the median cost per task of the newest three priced scorecards times the
+// wave's tasks, in API-equivalent dollars; it is printed on stderr too. A scorecard without a priced total adds nothing
+// to it, and with none, budget has no cost key.
 // Exit 0: printed. Exit 1: the spec fails spec-lint, the wave has no task, or --tail names no task of the wave
 // (stderr says which). Exit 2: usage, or a file that cannot be read.
 //
@@ -46,6 +50,18 @@ function scorecardOrder(a, b) {
   if (da !== db) return da < db ? 1 : -1;
   if (wa !== wb) return wa < wb ? 1 : -1;
   return 0;
+}
+
+/**
+ * The priced total of one scorecard, from its "Total cost: $x" signal (the low end of "$x to $y"), or null when the
+ * scorecard was not priced.
+ * @param {string} text
+ * @returns {number | null}
+ */
+export function scorecardCost(text) {
+  const m = /^[-*]?\s*Total cost:\s*\$(\d[\d,]*(?:\.\d+)?)/m.exec(text);
+  const usd = m ? Number(m[1].replaceAll(',', '')) : NaN;
+  return Number.isFinite(usd) && usd > 0 ? usd : null;
 }
 
 /**
@@ -80,16 +96,29 @@ export function scorecardUsage(text) {
  */
 export function waveBudget(scorecards, tasks) {
   const usable = [];
+  const priced = [];
   for (const { name, text } of scorecards) {
     if (!/-loop\.md$/.test(name)) continue;
     const u = scorecardUsage(text);
-    if (u) usable.push({ file: name, tokens: u.tokens, tasks: u.tasks, tokensPerTask: u.tokens / u.tasks });
+    if (!u) continue;
+    usable.push({ file: name, tokens: u.tokens, tasks: u.tasks, tokensPerTask: u.tokens / u.tasks });
+    const usd = scorecardCost(text);
+    if (usd !== null) priced.push({ file: name, usd, tasks: u.tasks, usdPerTask: usd / u.tasks });
   }
   const basis = usable.sort(scorecardOrder).slice(0, 3);
   if (basis.length === 0) return null;
-  const values = basis.map((b) => b.tokensPerTask).sort((x, y) => x - y);
-  const tokensPerTask = values.length === 2 ? (values[0] + values[1]) / 2 : values[Math.floor(values.length / 2)];
-  return { tasks, tokensPerTask, estimate: Math.round((tasks * tokensPerTask) / 1000) * 1000, basis };
+  const median = (xs) => {
+    const v = [...xs].sort((x, y) => x - y);
+    return v.length === 2 ? (v[0] + v[1]) / 2 : v[Math.floor(v.length / 2)];
+  };
+  const tokensPerTask = median(basis.map((b) => b.tokensPerTask));
+  const budget = { tasks, tokensPerTask, estimate: Math.round((tasks * tokensPerTask) / 1000) * 1000, basis };
+  const costBasis = priced.sort(scorecardOrder).slice(0, 3);
+  if (costBasis.length > 0) {
+    const costPerTask = median(costBasis.map((b) => b.usdPerTask));
+    budget.cost = { costPerTask, estimateUsd: Math.round(tasks * costPerTask * 100) / 100, basis: costBasis };
+  }
+  return budget;
 }
 
 /**
@@ -181,6 +210,10 @@ export function main(argv, io = {}) {
   if (budget) {
     const million = (budget.estimate / 1e6).toFixed(1);
     err(`wave-args: estimated ${million}M tokens for ${budget.tasks} tasks (median of ${budget.basis.map((b) => b.file).join(', ')})\n`);
+    if (budget.cost) {
+      const usd = budget.cost.estimateUsd.toFixed(2);
+      err(`wave-args: estimated $${usd} at API prices for ${budget.tasks} tasks (median of ${budget.cost.basis.map((b) => b.file).join(', ')})\n`);
+    }
   }
   out(`${JSON.stringify(r.args, null, 1)}\n`);
   return 0;
