@@ -1119,6 +1119,7 @@ if (args.gates !== undefined) {
       project: NAME,
       wave: WAVE,
       gate: 'BLOCKED',
+      failCause: null, // 2.5.6: null unless the gate is FAIL
       blockedBy: open.map((g) => g.id),
       blocked: open.map((g) => ({ id: g.id, what: g.what, before: g.before, leadTime: g.leadTime })),
       models: MODELS,
@@ -1601,12 +1602,13 @@ async function callCritic(prompt, opts) {
 
 // v2.5.6: each escalation carries a cause, so the human and the scorecard see why a gate failed. A FAIL stays a FAIL, and
 // chain-loop still stops on any escalation; nothing is recovered automatically.
-//   infra  the loop knows it was the tooling or a service, not the code: an agent or relay that returned nothing or printed
-//          no JSON line, a CI run or a check on main still pending at its timeout, the merge lock held.
+//   infra  the loop knows it was the tooling or a service, not the code: a worker, merger or relay that returned nothing or
+//          printed no JSON line, the merge lock held.
 //   defect a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red
 //          again, an integration finding, a reality block.
-//   other  what the loop cannot attribute: a permission block, a worker's question, a check that never reported, a merge
-//          refusal it cannot read, a preflight problem, a usage-limit pause.
+//   other  what the loop cannot attribute: a permission block, a worker's question, CI or main still pending at its
+//          timeout (a queue, or a test the PR made hang), a check that never reported, a merge refusal it cannot read, a
+//          preflight problem, a usage limit (a pause, or a short one on both critic models).
 // An escalation that only follows another (a dependency parked, main not verified after a task, the tail not run) is given
 // { from: [task ids] } and takes, when the wave ends, the worst cause of those tasks' escalations (defect, then other, then
 // infra; other when they have none). It keeps causeFrom. failCause on the result is the worst cause of a FAIL.
@@ -1986,10 +1988,10 @@ async function gatherFacts(t, w, tag, ph) {
 }
 
 // Escalation text for a CI result that is neither green nor red.
-// Cause (2.5.6): a run still pending is infra; no check at all (a CI outage, or a workflow that does not trigger) and
-// anything else is other.
+// Cause (2.5.6): other. A run still pending may be a queue or a test the PR made hang, and no check at all may be a CI outage
+// or a workflow that does not trigger: the loop cannot tell which.
 function ciEscalation(decision, ci) {
-  if (ci.state === 'pending') return { what: `CI still pending after ${CI_TIMEOUT_NOTE} (pending-CI timeout); not the worker's fault, so no FIX round`, question: 'Check why the CI run is stuck or queued, then relaunch the wave; it re-runs only parked tasks.', cause: 'infra' }
+  if (ci.state === 'pending') return { what: `CI still pending after ${CI_TIMEOUT_NOTE} (pending-CI timeout); not the worker's fault, so no FIX round`, question: 'Check why the CI run is stuck or queued, then relaunch the wave; it re-runs only parked tasks.', cause: 'other' }
   if (ci.state === 'missing') return { what: 'no CI checks were reported (missing); not the worker\'s fault, so no FIX round and no merge', question: 'Check that the PR triggers CI, then relaunch the wave.', cause: 'other' }
   return { what: decision.reason, question: 'See the workflow transcript.', cause: 'other' }
 }
@@ -2296,8 +2298,9 @@ async function mergeStep(t, w, rr, ph, reopen) {
       throw e
     }
     // v2.5 (b): a check that ended without a verdict (pending after its watch calls, a blocked relay, no JSON) starts no
-    // further merge. The flag is set before the waiting merge is released.
-    if (v.failed) mergeGate.markUnverified(t.id)
+    // further merge. The flag is set before the waiting merge is released. Since 2.5.6 so does a check that ended in any
+    // line but merged or reverted (an error, such as a revert the script refused, or locked): main may be red.
+    if (v.failed || !['merged', 'reverted'].includes(String(v.line && v.line.outcome))) mergeGate.markUnverified(t.id)
     if (releaseMain) releaseMain()
     if (v.failed) return failedMerge(r, v.what, v.question, v.line || line, v.cause)
     line = v.line
@@ -2332,7 +2335,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
       return { kind: 'fix', fixItems: d.fixItems, notes: `merge-pr.js refused PR #${w.prNumber}: ${message}` }
     }
     const pending = line.ciState === 'pending'
-    return failedMerge(r, pending ? `merge refused: CI still pending (pending-CI timeout)` : 'merge failed', message, line, pending ? 'infra' : 'other')
+    return failedMerge(r, pending ? `merge refused: CI still pending (pending-CI timeout)` : 'merge failed', message, line, 'other')
   }
   return failedMerge(r, `merge failed (exit ${exit})`, message, line)
 }
@@ -2382,7 +2385,7 @@ async function verifyDeferred(t, w, merged, ph, label) {
     if (line.outcome !== 'pending') break
     if (call < MAIN_VERIFY_CALLS) addTiming(t.id, 'mainCheckMs', line.mainCheckMs)
   }
-  if (line.outcome === 'pending') return { failed: true, what: `check on main still running after ${MAIN_VERIFY_CALLS} watch calls`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; watch its run on the default branch by hand (revert once if it is red), then relaunch.`, line, cause: 'infra' }
+  if (line.outcome === 'pending') return { failed: true, what: `check on main still running after ${MAIN_VERIFY_CALLS} watch calls`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; watch its run on the default branch by hand (revert once if it is red), then relaunch.`, line, cause: 'other' }
   return { line }
 }
 
@@ -2408,7 +2411,8 @@ async function reviewAndMerge(t, initialWorker, ph) {
       items = rr.fixItems
       notes = rr.notes
     } else if (rr.action === 'nocritic') {
-      escalate(t.id, 'critic agent returned nothing', 'Relaunch the wave; it re-runs only parked tasks.', 'infra')
+      // Since 2.5.6 callCritic returns null only after a short usage limit on both models (a null answer retries or pauses).
+      escalate(t.id, 'critic agent returned nothing', 'Relaunch the wave; it re-runs only parked tasks.', 'other')
       return { w, state: 'parked' }
     } else if (rr.action === 'stop') {
       escalate(t.id, 'critic STOP', rr.critic.stopSection || rr.critic.notes, 'defect')
@@ -2487,7 +2491,7 @@ async function runTask(t, ph) {
     return r
   }
   if (rr2.action !== 'merge') {
-    escalate(t.id, 'critic did not MERGE after reopen', rr2.critic ? rr2.critic.stopSection || rr2.critic.notes : 'no result', rr2.action === 'nocritic' ? 'infra' : 'defect')
+    escalate(t.id, 'critic did not MERGE after reopen', rr2.critic ? rr2.critic.stopSection || rr2.critic.notes : 'no result', rr2.action === 'nocritic' ? 'other' : 'defect')
     return r
   }
   const m2 = await mergeStep(t, w2, rr2, ph, true)

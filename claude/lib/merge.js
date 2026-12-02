@@ -629,13 +629,13 @@ export async function mergePr(opts, deps) {
   async function revert(mergeSha, tail) {
     const branch = `revert/pr-${n}`
     const wt = `${project.worktrees || tempDir}/revert-pr-${n}`
-    const prior = await run(`gh pr list --head ${branch} --state all --json number,state,url`)
+    const prior = await run(revertListCommand(n))
     const priorList = prior.code === 0 ? parseJson(prior.stdout) : null
     if (!Array.isArray(priorList)) {
       throw new Stop('error', `PR #${n} is merged (${mergeSha}) and the default branch is red, but gh pr list --head ${branch} could not be read (${(prior.stderr || prior.stdout || `exit ${prior.code}`).trim().slice(0, 200)}), so an earlier revert cannot be ruled out; no revert was made.`)
     }
     if (priorList.length) {
-      const seen = priorList.map((p) => `${p && p.url ? p.url : `#${p && p.number}`} (${p && p.state ? p.state : 'state unknown'})`).join(', ')
+      const seen = priorList.map((p) => `#${p && p.number} (${p && p.state ? p.state : 'state unknown'})`).join(', ')
       throw new Stop('error', `PR #${n} already has a revert PR from an earlier run: ${seen}; no second revert. Check the default branch by hand.`)
     }
     await must('git fetch origin', repo, 'git fetch origin')
@@ -687,6 +687,15 @@ export async function mergePr(opts, deps) {
     if (dry) result.wouldRun = wouldRun
     return result
   }
+}
+
+/**
+ * The command revert() runs to find a revert PR for PR `n` from an earlier run (2.5.6). Exported so the bench's fake gh
+ * is tested against the exact string: it serves only the --json fields it knows (tests/bench-fake-gh.test.ts).
+ * @param {number|string} n
+ */
+export function revertListCommand(n) {
+  return `gh pr list --head revert/pr-${n} --state all --json number,state`
 }
 
 const WORKFLOW_FORBIDDEN = ['github.event_name', 'github.event.', 'github.ref', 'secrets.', 'vars.', 'schedule:']

@@ -12,7 +12,7 @@ const LOOP_VERSION: string = JSON.parse(readFileSync(join(import.meta.dirname, '
 type Opts = { label: string; model?: string; effort?: string; phase?: string };
 type Answer = unknown | ((opts: Opts, prompt: string) => unknown | Promise<unknown>);
 type Json = Record<string, any>;
-type TaskArg = { id: string; title: string; branch: string; deps: string[]; text: string; owns: string; notes: string };
+type TaskArg = { id: string; title: string; branch: string; deps: string[]; text: string; owns: string; notes: string; lane?: string };
 const task = (id: string, extra: Partial<TaskArg> = {}): TaskArg => ({ id, title: 'T', branch: `feat/${id}`, deps: [], text: 'x', owns: 'y', notes: '', ...extra });
 
 const ran = (line: unknown, exitCode = 0) => ({ status: 'ran', exitCode, stdout: `${JSON.stringify(line)}\n` });
@@ -193,6 +193,29 @@ describe('2.5.6 (b) a critic that returns nothing', () => {
     expect(optsSeen.find((o) => o.label === 'critic:9.1 r1 retry')!.model).toBe('claude-opus-5-5');
   });
 
+  it('a critic configured on the fallback model: null runs the probe and one more call, then pauses', async () => {
+    const { out, calls } = await runWave({ ...chainFor('9.1', 7), 'critic:9.1 r1': null, 'probe:critic:9.1 r1': probeOk }, { project: { models: { critic: { model: 'claude-opus-5-5', effort: 'high' } } } });
+    expect(calls.filter((c) => c.includes('critic:'))).toEqual(['critic:9.1 r1', 'probe:critic:9.1 r1', 'critic:9.1 r1 again']);
+    expect(out.gate).toBe('PAUSED');
+  });
+
+  it('a usage limit on the second call swaps for the rest of the wave and answers on the fallback, under the base label', async () => {
+    const limited = (o: Opts) => {
+      if (o.model === 'claude-fable-5-2') throw new Error('usage limit reached');
+      return criticMerge;
+    };
+    // The base label answers nothing on the configured model and a MERGE on the fallback, which runs under that label.
+    const first = (o: Opts) => (o.model === 'claude-opus-5-5' ? criticMerge : null);
+    const { out, optsSeen } = await runWave({ ...chainFor('9.1', 7), 'critic:9.1 r1': first, 'probe:critic:9.1 r1': probeOk, 'critic:9.1 r1 again': limited });
+    expect(optsSeen.filter((o) => o.label.startsWith('critic:')).map((o) => [o.label, o.model])).toEqual([
+      ['critic:9.1 r1', 'claude-fable-5-2'],
+      ['critic:9.1 r1 again', 'claude-fable-5-2'],
+      ['critic:9.1 r1', 'claude-opus-5-5'],
+    ]);
+    expect(out.gate).toBe('PASS');
+    expect(out.models.critic).toMatchObject({ model: 'claude-opus-5-5', reason: 'usage_limit' });
+  });
+
   it('a usage-limit error still swaps the critic for the rest of the wave, with no probe', async () => {
     const limited = (o: Opts) => {
       if (o.model === 'claude-fable-5-2') throw new Error('usage limit reached');
@@ -210,6 +233,26 @@ describe('2.5.6 (c) the round record', () => {
   it('carries prHeadSha as the critic gave it and criticModel', async () => {
     const { out } = await runWave(chainFor('9.1', 7));
     expect(out.tasks['9.1'].rounds[0]).toMatchObject({ round: 1, verdict: 'MERGE', prHeadSha: criticMerge.prHeadSha, criticModel: { model: 'claude-fable-5-2', effort: 'high' } });
+  });
+
+  it('a CI-only round that reuses an earlier MERGE carries that MERGE\'s head and model', async () => {
+    const red = ran({ state: 'red', failing: ['prettier'], logTail: 'Code style issues found', polls: 1, elapsedMs: 1000 });
+    const { out } = await runWave({
+      ...chainFor('9.1', 7),
+      'ci:9.1 r1': red,
+      'worker:9.1 fix1': opened('9.1', 7),
+      'ci:9.1 r2': green,
+      'delta:9.1 r2': ran({ ciOnly: true, since: criticMerge.prHeadSha, head: 'cd'.repeat(20), reason: '1 formatting-only commit', commits: 1, files: [] }),
+    });
+    expect(out.tasks['9.1'].rounds[1]).toMatchObject({ criticSkipped: 'ci-only', prHeadSha: criticMerge.prHeadSha, criticModel: { model: 'claude-fable-5-2', effort: 'high' } });
+  });
+
+  it('a fast-lane round has no critic answer: both null', async () => {
+    const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
+    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a line', decisions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+    const { out, calls } = await runWave({ ...chainFor('9.1', 7), 'facts:9.1 r1': facts }, { project: FAST, tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })] });
+    expect(calls.filter((c) => c.startsWith('critic:'))).toEqual([]);
+    expect(out.tasks['9.1'].rounds[0]).toMatchObject({ lane: 'fast', verdict: 'MERGE', prHeadSha: null, criticModel: null });
   });
 
   it('is null for a critic answer with no head sha, and for a round with no critic answer', async () => {
@@ -250,11 +293,11 @@ describe('2.5.6 (d) escalation causes and failCause', () => {
     expect(out.failCause).toBe('other');
   });
 
-  it('CI still pending at its timeout is infra; no CI check at all is other', async () => {
+  it('CI still pending at its timeout is other (a queue, or a test the PR made hang); no CI check at all is other', async () => {
     const pendingCi = ran({ state: 'pending', failing: [], logTail: '', polls: 9, elapsedMs: 540000 });
     // One 9-minute chunk is the whole CI budget (CI_RELAY_MAX_MIN), so one answer settles it.
     const pending = await runWave({ ...chainFor('9.1', 7), 'ci:9.1 r1': pendingCi }, { project: { ciChunkMin: 9 } });
-    expect(pending.escalations[0]).toMatchObject({ what: expect.stringMatching(/CI still pending/), cause: 'infra' });
+    expect(pending.escalations[0]).toMatchObject({ what: expect.stringMatching(/CI still pending/), cause: 'other' });
     const missing = await runWave({ ...chainFor('9.1', 7), 'ci:9.1 r1': ran({ state: 'missing', failing: [], logTail: '', polls: 9, elapsedMs: 540000 }) }, { project: { ciChunkMin: 9 } });
     expect(missing.escalations[0]).toMatchObject({ what: expect.stringMatching(/no CI checks were reported/), cause: 'other' });
   });
@@ -300,11 +343,39 @@ describe('2.5.6 (d) escalation causes and failCause', () => {
     expect(out.failCause).toBe('infra');
   });
 
+  it('a check on main that ends in an error (a refused revert) leaves main unverified: the next merge does not start', async () => {
+    const refused = mergeRan({ outcome: 'error', exit: 4, mainCheck: 'red', message: 'PR #7 already has a revert PR from an earlier run: #9 (MERGED); no second revert.' });
+    const two = { ...deferredChain, ...chainFor('9.2', 8, 'm2'), 'merger:9.2': mergeRan({ mergeSha: 'm2', mainSha: 'm2', mainCheck: 'skipped:unchanged' }), 'main:9.1': refused };
+    const { out, calls, escalations } = await runWave(two, { tasks: [task('9.1'), task('9.2')] });
+    expect(calls).not.toContain('merger:9.2');
+    expect(escalations.find((e) => e.task === '9.1')).toMatchObject({ what: 'merge failed (exit 4)', cause: 'other' });
+    expect(escalations.find((e) => e.task === '9.2')).toMatchObject({ what: 'main not verified after 9.1', cause: 'other', causeFrom: ['9.1'] });
+    // The control: a green check on main lets the next merge go.
+    const ok = await runWave({ ...two, 'main:9.1': mainGreen }, { tasks: [task('9.1'), task('9.2')] });
+    expect(ok.calls).toContain('merger:9.2');
+    expect(ok.out.gate).toBe('PASS');
+  });
+
   it('a paused wave has no failCause; its escalation is other', async () => {
     const { out, escalations } = await runWave({ 'worker:9.1': null, 'probe:worker:9.1': null });
     expect(out.gate).toBe('PAUSED');
     expect(out.failCause).toBeNull();
     expect(escalations.map((e) => e.cause)).toEqual(['other']);
+  });
+
+  it('a check on main still running after its watch calls is other', async () => {
+    const pending = mergeRan({ outcome: 'pending', exit: 5, mainCheck: 'pending' });
+    const { out, escalations } = await runWave({ ...deferredChain, 'main:9.1': pending, 'main:9.1 c2': pending, 'main:9.1 c3': pending });
+    expect(escalations[0]).toMatchObject({ what: expect.stringMatching(/still running after 3 watch calls/), cause: 'other' });
+    expect(out.failCause).toBe('other');
+  });
+
+  it('a short usage limit on both critic models ("critic agent returned nothing") is other', async () => {
+    const always = () => {
+      throw new Error('usage limit reached');
+    };
+    const { escalations } = await runWave({ ...chainFor('9.1', 7), 'critic:9.1 r1': always });
+    expect(escalations.map((e) => [e.what, e.cause])).toEqual([['critic agent returned nothing', 'other']]);
   });
 
   it('a preflight that fails is other, unless its relay returned nothing (infra)', async () => {

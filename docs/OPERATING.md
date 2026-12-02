@@ -210,7 +210,9 @@ the same command (label `main:<id> retry`, or `main:<id> c<n> retry` for a later
 `merge-pr.js --verify-main printed no JSON line twice`. A relay that was blocked or returned nothing is not run again. The
 repeat is safe: `--verify-main` only reads unless main is red, and `merge-pr.js` now opens no revert PR when one for the
 PR exists already, in any state, or when that list cannot be read (outcome `error`, exit 4). So a run whose output was
-lost after it reverted cannot revert twice. `wait-ci.js` relays already ran once more on a missing JSON line, and the
+lost after it reverted cannot revert twice. A check on main that ends in any line but `merged` or `reverted` (an error,
+such as that refusal, or `locked`) now leaves main unverified, so with `settleMain` no further merge starts; before
+2.5.6 only a check with no verdict did. `wait-ci.js` relays already ran once more on a missing JSON line, and the
 merge itself is still never re-run: a lost merge output goes to the read-only `--state` check, as before.
 
 **A critic that returns nothing.** A `null` from the critic is no longer read as a usage limit. The probe runs first (a
@@ -229,9 +231,9 @@ such as the fast lane or a CI-only FIX. A round that reused an earlier MERGE (`c
 
 | cause | when |
 |---|---|
-| `infra` | the loop knows it was the tooling or a service: an agent or relay that returned nothing or printed no JSON line, CI or the check on main still pending at its timeout, the merge lock held |
+| `infra` | the loop knows it was the tooling or a service: a worker, merger or relay that returned nothing or printed no JSON line, the merge lock held |
 | `defect` | a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red again, a sync conflict after its fix round, an integration finding, a reality block |
-| `other` | what the loop cannot attribute: a permission block, a worker's question, no CI check reported (a CI outage or a workflow that does not trigger), a merge refusal it cannot read, a preflight problem, a usage-limit pause |
+| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read, a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
 
 An escalation that only follows another (`dependency <id> parked`, `main not verified after <id>`, `tail not run`,
 `unschedulable`) takes the worst cause of the tasks it names (`defect`, then `other`, then `infra`; `other` when they
