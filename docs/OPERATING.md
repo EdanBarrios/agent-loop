@@ -330,11 +330,14 @@ workflow source), `journal.jsonl`, `agents.jsonl` (per agent: role, task, round,
 peak context, priced cost, tool calls, tool errors, permission decisions, last text), `timeline.jsonl` (one line per tool
 call: time, tool, command or path, milliseconds, error) and `manifest.json` (sources, gate, loop version, and the human
 messages sent in the session while the run was going). The session's human messages and Workflow launches go to
-`<records dir>/_sessions/`. No prompts, tool output or file contents are kept, and secret-shaped strings are redacted. A
-run that has not changed since its last extraction is skipped, so running it again is cheap. Keep the records directory
+`<records dir>/_sessions/`. No prompts, tool output or file contents are kept, but `run.json` keeps the run's args and result (task
+text, the critic's evidence quotes), and secret-shaped strings are redacted. A run whose sources have not changed since
+its last extraction by the same extractor version and price table is skipped, so running it again is cheap; a record
+is never replaced by one built from fewer agent files (`--force` does both). Keep the records directory
 out of public repositories: commands and agent texts name local paths and project details.
 
-The second form prints tokens and API-equivalent cost per role. Use it, not the run file's tokens, to compare runs: a
+The second form prints tokens and API-equivalent cost per role, each cache write at the rate its API call recorded
+(5-minute or 1-hour; a call that recorded no split is shown as a range). Use it, not the run file's tokens, to compare runs: a
 Workflow agent's `tokens` is the size of its last API call's context, not what it processed, so it under-counts long
 agents (workers) many times over and over-weights short relays. It also works on a run that never finished, which has no
 run file for `loop-scorecard.py` to read.

@@ -26,14 +26,18 @@ Workflow launch, or "unknown":
 The orchestrating session's own record goes to <out>/_sessions/<claude project dir>/<session id>.jsonl: the human
 messages (time, text at most 2000 characters) and every Workflow launch with the run id it returned.
 
-Nothing else is kept: no prompts, no tool output, no file contents. Every string written passes through a redaction of
-the secret shapes the hookify rules block (API keys, GitHub tokens, AWS keys, JWTs, database URLs with a password).
-A run whose sources have not changed since its last extraction is skipped unless --force is given, so the command can
-run after every wave and on a schedule.
+No prompts, tool output or file contents are kept, but run.json keeps the run's args, result and progress (task text,
+the critic's evidence quotes), and a tool the timeline does not know keeps the first 120 characters of its input: keep
+records private. Every string written passes through a redaction of secret shapes (API keys, GitHub tokens, AWS keys,
+JWTs, Stripe keys, bearer tokens, private keys, and the password in any URL) before it is shortened. A run whose
+sources, extractor version and price table have not changed since its last extraction is skipped unless --force is
+given, so the command can run after every wave and on a schedule; a record is never replaced by one built from fewer
+agent files (Claude Code sweeps them), unless --force is given.
 
 Summary mode prints, for one or more run records directories, tokens and priced cost per role and the totals. Cost is
-API-equivalent dollars from the price table below, with cache writes at the 1-hour rate and, in brackets, the 5-minute
-rate (the transcripts do not say which applied). On a subscription read it as a share of usage, not as a bill.
+API-equivalent dollars from the price table below. Each API call records its cache writes split into 5-minute and
+1-hour writes (usage.cache_creation), and each is priced at its own rate; only a call without that split is priced as
+a range, from all 5-minute to all 1-hour. On a subscription read cost as a share of usage, not as a bill.
 
 Why tokens are counted here and not taken from the run file: a Workflow agent's `tokens` is the size of its last API
 call's context, not what it processed, so it under-counts long agents by 10x or more and over-weights short relays.
@@ -49,7 +53,7 @@ import re
 import sys
 from datetime import datetime, timezone
 
-VERSION = 1
+VERSION = 2
 # $ per million tokens: base input, 5-minute cache write, 1-hour cache write, cache read, output.
 # Source: platform.claude.com/docs/en/about-claude/pricing, read 2026-12-01. Haiku 5.5 has a second tier for prompts
 # over 100,000 tokens. A model not in the table gets cost null.
@@ -65,13 +69,18 @@ HAIKU_LONG = (0.50, 0.625, 1.0, 0.05, 2.50)
 HAIKU_LONG_OVER = 100_000
 
 LOOP_WORKFLOWS = {'wave-loop', 'spec-review', 'chain-loop'}
-LOOP_ROLES = {'worker', 'critic', 'merge', 'ci', 'preflight', 'impact', 'test-edits', 'integration', 'reviewer',
+LOOP_ROLES = {'worker', 'critic', 'merge', 'merger', 'probe', 'ci', 'preflight', 'impact', 'test-edits', 'integration', 'reviewer',
               'adversary', 'spike', 'reality', 'main', 'dep-state', 'isolation', 'writer'}
 USAGE_KEYS = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
 USAGE_NAMES = ('fresh', 'cacheWrite', 'cacheRead', 'output')
+# cacheWrite1h: the part of cacheWrite recorded as 1-hour writes; cacheWriteUnsplit: writes with no 5m/1h split.
+USAGE_EXTRA = ('cacheWrite1h', 'cacheWriteUnsplit')
 
 SECRETS = [
+    re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)', re.S),
     re.compile(r'sk-ant-[A-Za-z0-9_\-]{8,}'),
+    re.compile(r'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}'),
+    re.compile(r'\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}'),
     re.compile(r'\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}'),
     re.compile(r'\bgithub_pat_[A-Za-z0-9_]{20,}'),
     re.compile(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b'),
@@ -79,7 +88,9 @@ SECRETS = [
     re.compile(r'\bsb_(?:secret|publishable)_[A-Za-z0-9_\-]{8,}'),
     re.compile(r'\bxox[abprs]-[A-Za-z0-9\-]{10,}'),
 ]
-DB_URL = re.compile(r'\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:/\s@]+:)[^@\s]+@')
+# The password in any URL with userinfo; greedy to the last @ before the path, so a password holding @ goes whole.
+URL_PASSWORD = re.compile(r'\b([a-z][a-z0-9+.\-]*://[^:/\s@]*:)[^\s/]*@', re.I)
+BEARER = re.compile(r'\b(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}', re.I)
 
 
 def redact(s):
@@ -87,7 +98,8 @@ def redact(s):
         return s
     for p in SECRETS:
         s = p.sub('[REDACTED]', s)
-    return DB_URL.sub(r'\1[REDACTED]@', s)
+    s = BEARER.sub(r'\1[REDACTED]', s)
+    return URL_PASSWORD.sub(r'\1[REDACTED]@', s)
 
 
 def redact_deep(v):
@@ -109,9 +121,11 @@ def read_jsonl(path):
                 if not line:
                     continue
                 try:
-                    out.append(json.loads(line))
+                    row = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(row, dict):
+                    out.append(row)
     except OSError:
         pass
     return out
@@ -130,7 +144,7 @@ def slug(name):
 
 
 def parse_label(label):
-    role, _, rest = (label or '?').partition(':')
+    role, _, rest = (str(label) if label else '?').partition(':')
     role = role.split(' ')[0]
     parts = rest.split()
     task = parts[0] if parts else None
@@ -142,16 +156,28 @@ def parse_label(label):
     return role, task, rnd
 
 
+def write_split(u):
+    """(5-minute writes, 1-hour writes, writes with no split) for one API call's usage."""
+    write = u.get('cache_creation_input_tokens') or 0
+    cc = u.get('cache_creation')
+    if not isinstance(cc, dict):
+        return 0, 0, write
+    w5, w1 = cc.get('ephemeral_5m_input_tokens') or 0, cc.get('ephemeral_1h_input_tokens') or 0
+    return w5, w1, max(0, write - w5 - w1)
+
+
 def price(model, u):
-    """(cost with 1-hour writes, cost with 5-minute writes) for one API call, or None for an unpriced model."""
+    """(low, high) cost of one API call, or None for an unpriced model. Low equals high unless some cache writes carry
+    no 5m/1h split: those are priced at the 5-minute rate for low and the 1-hour rate for high."""
     p = PRICES.get(model)
     if p is None:
         return None
     fresh, write, read, out = (u.get(k) or 0 for k in USAGE_KEYS)
     if model == 'claude-haiku-5-5' and fresh + write + read > HAIKU_LONG_OVER:
         p = HAIKU_LONG
-    base = fresh * p[0] + read * p[3] + out * p[4]
-    return ((base + write * p[2]) / 1e6, (base + write * p[1]) / 1e6)
+    w5, w1, unsplit = write_split(u)
+    base = fresh * p[0] + w5 * p[1] + w1 * p[2] + read * p[3] + out * p[4]
+    return ((base + unsplit * p[1]) / 1e6, (base + unsplit * p[2]) / 1e6)
 
 
 def text_of(content):
@@ -176,7 +202,7 @@ def tool_what(name, inp):
     elif name in ('Agent', 'Task'):
         s = inp.get('description') or ''
     else:
-        s = json.dumps(inp)[:120]
+        s = redact(json.dumps(inp))[:120]
     return redact(str(s))[:300]
 
 
@@ -190,6 +216,7 @@ def result_chars(content):
 
 def read_agent(path, label):
     """One agent's record line and its timeline lines from its transcript."""
+    label = redact(str(label))
     role, task, rnd = parse_label(label)
     aid = os.path.basename(path)[len('agent-'):-len('.jsonl')]
     meta = {}
@@ -198,8 +225,8 @@ def read_agent(path, label):
             meta = json.load(f)
     except (OSError, ValueError):
         pass
-    usage = dict.fromkeys(USAGE_NAMES, 0)
-    cost1h = cost5m = 0.0
+    usage = dict.fromkeys(USAGE_NAMES + USAGE_EXTRA, 0)
+    cost_low = cost_high = 0.0
     priced = True
     seen, models, tools, decisions = set(), {}, {}, {}
     calls = peak = errors = 0
@@ -223,6 +250,9 @@ def read_agent(path, label):
                 calls += 1
                 for k, n in zip(USAGE_KEYS, USAGE_NAMES):
                     usage[n] += u.get(k) or 0
+                _, w1, unsplit = write_split(u)
+                usage['cacheWrite1h'] += w1
+                usage['cacheWriteUnsplit'] += unsplit
                 peak = max(peak, sum((u.get(k) or 0) for k in USAGE_KEYS[:3]))
                 if model:
                     models[model] = models.get(model, 0) + 1
@@ -230,13 +260,13 @@ def read_agent(path, label):
                 if c is None:
                     priced = False
                 else:
-                    cost1h += c[0]
-                    cost5m += c[1]
+                    cost_low += c[0]
+                    cost_high += c[1]
             if isinstance(content, list):
                 for b in content:
                     if not isinstance(b, dict):
                         continue
-                    if b.get('type') == 'text' and b.get('text', '').strip():
+                    if b.get('type') == 'text' and isinstance(b.get('text'), str) and b['text'].strip():
                         last_text = b['text']
                     elif b.get('type') == 'tool_use':
                         name = b.get('name', '?')
@@ -263,8 +293,9 @@ def read_agent(path, label):
         'models': models, 'start': first, 'end': last,
         'seconds': round(f1 - f0) if f0 is not None and f1 is not None else None,
         'calls': calls, 'usage': usage, 'peakContext': peak,
-        # null when any call used a model with no price, so a partial sum is never mistaken for the whole
-        'cost': {'cache1h': round(cost1h, 6), 'cache5m': round(cost5m, 6)} if priced else None,
+        # null when any call used a model with no price, so a partial sum is never mistaken for the whole; low and high
+        # differ only when some cache writes carry no 5m/1h split
+        'cost': {'low': round(cost_low, 6), 'high': round(cost_high, 6)} if priced else None,
         'tools': tools, 'toolErrors': errors, 'permission': decisions,
         'lastText': redact(last_text)[:4000],
     }
@@ -301,16 +332,16 @@ def session_record(session_path):
                     inp = b.get('input') if isinstance(b.get('input'), dict) else {}
                     args = inp.get('args') if isinstance(inp.get('args'), dict) else {}
                     proj = args.get('project') if isinstance(args.get('project'), dict) else {}
-                    rec = {'t': t, 'kind': 'workflow', 'name': inp.get('name'), 'scriptPath': inp.get('scriptPath'),
-                           'resumeFromRunId': inp.get('resumeFromRunId'), 'project': proj.get('name'),
-                           'wave': args.get('wave'), 'runId': None}
+                    rec = {'t': t, 'kind': 'workflow', 'name': redact(inp.get('name')), 'scriptPath': redact(inp.get('scriptPath')),
+                           'resumeFromRunId': inp.get('resumeFromRunId'), 'project': redact(proj.get('name')),
+                           'wave': redact(args.get('wave')), 'runId': None}
                     launches[b.get('id')] = rec
                     out.append(rec)
     return out
 
 
 def source_signature(paths):
-    h = hashlib.sha256()
+    h = hashlib.sha256(f'extractor {VERSION} prices {PRICES_AS_OF}\n'.encode())
     for p in sorted(paths):
         try:
             st = os.stat(p)
@@ -329,7 +360,7 @@ def write_jsonl(path, rows):
 def extract(args):
     projects = os.path.expanduser(args.projects)
     out_root = os.path.expanduser(args.out)
-    sessions_cache, done, skipped, ignored = {}, 0, 0, 0
+    sessions_cache, done, skipped, ignored, kept = {}, 0, 0, 0, 0
     for run_dir in sorted(glob.glob(os.path.join(projects, '*', '*', 'subagents', 'workflows', 'wf_*'))):
         run_id = os.path.basename(run_dir)
         if args.run and run_id not in args.run:
@@ -348,8 +379,10 @@ def extract(args):
                     run_file = json.load(f)
             except (OSError, ValueError):
                 run_file = None
+            if not isinstance(run_file, dict):
+                run_file = None
         journal = read_jsonl(journal_path)
-        labels = {e['agentId']: e.get('label', '?') for e in journal if e.get('type') == 'started' and e.get('agentId')}
+        labels = {str(e['agentId']): str(e.get('label', '?')) for e in journal if e.get('type') == 'started' and e.get('agentId')}
         if not args.all and not is_loop_run(run_file, labels.values()):
             ignored += 1
             continue
@@ -358,25 +391,30 @@ def extract(args):
             sessions_cache[session_path] = session_record(session_path) if os.path.exists(session_path) else []
         sess = sessions_cache[session_path]
         project = None
-        if isinstance(run_file, dict):
-            a = run_file.get('args') if isinstance(run_file.get('args'), dict) else {}
-            p = a.get('project') if isinstance(a.get('project'), dict) else {}
-            r = run_file.get('result') if isinstance(run_file.get('result'), dict) else {}
-            project = p.get('name') or r.get('project')
+        run_args = run_file.get('args') if run_file and isinstance(run_file.get('args'), dict) else {}
+        result = run_file.get('result') if run_file and isinstance(run_file.get('result'), dict) else {}
+        if run_file:
+            p = run_args.get('project') if isinstance(run_args.get('project'), dict) else {}
+            project = p.get('name') or result.get('project')
         if not project:
             project = next((r['project'] for r in sess if r.get('kind') == 'workflow' and r.get('runId') == run_id and r.get('project')), None)
         dest = os.path.join(out_root, slug(project or 'unknown'), run_id)
         agent_files = sorted(glob.glob(os.path.join(run_dir, 'agent-*.jsonl')))
-        sig = source_signature([journal_path, run_path] + agent_files)
+        meta_files = sorted(glob.glob(os.path.join(run_dir, 'agent-*.meta.json')))
+        sig = source_signature([journal_path, run_path, session_path] + agent_files + meta_files)
         manifest_path = os.path.join(dest, 'manifest.json')
         if not args.force and os.path.exists(manifest_path):
             try:
                 with open(manifest_path) as f:
-                    if json.load(f).get('sourceSignature') == sig:
-                        skipped += 1
-                        continue
+                    old = json.load(f)
             except (OSError, ValueError):
-                pass
+                old = {}
+            if old.get('sourceSignature') == sig:
+                skipped += 1
+                continue
+            if ((old.get('sources') or {}).get('agentFiles') or 0) > len(agent_files):
+                kept += 1  # Claude Code swept some agent files since: keep the fuller record
+                continue
         os.makedirs(dest, exist_ok=True)
         agents, timeline = [], []
         for path in agent_files:
@@ -401,11 +439,10 @@ def extract(args):
         window = (starts[0][0], ends[-1][0]) if starts and ends else None
         during = [r for r in sess if r.get('kind') == 'human' and window and ts(r['t']) is not None
                   and window[0] <= ts(r['t']) <= window[1]]
-        result = run_file.get('result') if isinstance(run_file, dict) and isinstance(run_file.get('result'), dict) else {}
         manifest = {
             'runId': run_id, 'project': project, 'session': session_id, 'claudeProjectDir': os.path.basename(proj_dir),
             'workflowName': (run_file or {}).get('workflowName'), 'status': (run_file or {}).get('status', 'unfinished'),
-            'wave': result.get('wave') or ((run_file or {}).get('args') or {}).get('wave'), 'gate': result.get('gate'),
+            'wave': result.get('wave') or run_args.get('wave'), 'gate': result.get('gate'),
             'loopVersion': result.get('loopVersion'),
             'start': starts[0][1] if window else None, 'end': ends[-1][1] if window else None,
             'agents': len(agents), 'toolCalls': len(timeline), 'humanMessagesDuring': len(during),
@@ -416,6 +453,18 @@ def extract(args):
         }
         with open(manifest_path, 'w', encoding='utf-8') as f:
             json.dump(manifest, f, indent=1)
+        # A cut-short run first filed under unknown/ and now under its project: drop the old copy so it counts once.
+        stale = os.path.join(out_root, 'unknown', run_id)
+        if project and os.path.isdir(stale) and os.path.abspath(stale) != os.path.abspath(dest):
+            for name in ('agents.jsonl', 'timeline.jsonl', 'journal.jsonl', 'run.json', 'manifest.json'):
+                try:
+                    os.remove(os.path.join(stale, name))
+                except OSError:
+                    pass
+            try:
+                os.rmdir(stale)
+            except OSError:
+                pass
         done += 1
     for session_path, rows in sessions_cache.items():
         if not rows:
@@ -423,13 +472,17 @@ def extract(args):
         d = os.path.join(out_root, '_sessions', os.path.basename(os.path.dirname(session_path)))
         os.makedirs(d, exist_ok=True)
         write_jsonl(os.path.join(d, os.path.basename(session_path)), rows)
-    print(json.dumps({'extracted': done, 'unchanged': skipped, 'notLoopRuns': ignored, 'out': out_root}))
+    print(json.dumps({'extracted': done, 'unchanged': skipped, 'keptFuller': kept, 'notLoopRuns': ignored, 'out': out_root}))
 
 
 def summary(dirs):
     roles, totals = {}, {'agents': 0, 'calls': 0, 'fresh': 0, 'cacheWrite': 0, 'cacheRead': 0, 'output': 0, 'minutes': 0.0,
-                         'cache1h': 0.0, 'cache5m': 0.0}
+                         'cacheWriteUnsplit': 0, 'low': 0.0, 'high': 0.0}
     unpriced, human = 0, 0
+    missing = [d for d in dirs if not os.path.isfile(os.path.join(d, 'agents.jsonl'))]
+    for d in missing:
+        print(f'run-records: no run record in {d}; left out', file=sys.stderr)
+    dirs = [d for d in dirs if d not in missing]
     for d in dirs:
         try:
             with open(os.path.join(d, 'manifest.json')) as f:
@@ -441,23 +494,28 @@ def summary(dirs):
             for row in (r, totals):
                 row['agents'] += 1
                 row['calls'] += a.get('calls') or 0
-                for k in USAGE_NAMES:
+                for k in USAGE_NAMES + ('cacheWriteUnsplit',):
                     row[k] += (a.get('usage') or {}).get(k) or 0
                 row['minutes'] += (a.get('seconds') or 0) / 60
-                if a.get('cost'):
-                    row['cache1h'] += a['cost']['cache1h']
-                    row['cache5m'] += a['cost']['cache5m']
+                c = a.get('cost') or {}
+                # records from extractor 1 carry cache5m/cache1h instead of low/high
+                row['low'] += c.get('low', c.get('cache5m')) or 0
+                row['high'] += c.get('high', c.get('cache1h')) or 0
             if a.get('calls') and not a.get('cost'):
                 unpriced += 1
     print(f'Runs: {len(dirs)}. Human messages during the runs: {human}.')
-    print('Cost is API-equivalent $ (1-hour cache writes; 5-minute in brackets), prices as of ' + PRICES_AS_OF + '.\n')
+    print('Cost is API-equivalent $ at the prices of ' + PRICES_AS_OF + ', cache writes at the rate each call recorded.\n')
     head = ['role', 'agents', 'calls', 'fresh in', 'cache write', 'cache read', 'output', 'agent min', 'cost $', 'share']
     print('| ' + ' | '.join(head) + ' |')
     print('|' + '---|' * len(head))
-    tot = totals['cache1h'] or 1
-    for name, r in sorted(roles.items(), key=lambda kv: -kv[1]['cache1h']) + [('TOTAL', totals)]:
+    tot = totals['low'] or 1
+    for name, r in sorted(roles.items(), key=lambda kv: -kv[1]['low']) + [('TOTAL', totals)]:
+        cost = f"{r['low']:.2f}" if round(r['low'], 2) == round(r['high'], 2) else f"{r['low']:.2f} to {r['high']:.2f}"
         print(f"| {name} | {r['agents']} | {r['calls']} | {r['fresh']:,} | {r['cacheWrite']:,} | {r['cacheRead']:,} | "
-              f"{r['output']:,} | {r['minutes']:.0f} | {r['cache1h']:.2f} ({r['cache5m']:.2f}) | {100 * r['cache1h'] / tot:.1f}% |")
+              f"{r['output']:,} | {r['minutes']:.0f} | {cost} | {100 * r['low'] / tot:.1f}% |")
+    if totals['cacheWriteUnsplit']:
+        print(f"\n{totals['cacheWriteUnsplit']:,} cache-write tokens carry no 5-minute/1-hour split: their cost is a range"
+              ' (all 5-minute to all 1-hour), and the share uses the 5-minute end.')
     if unpriced:
         print(f'\n{unpriced} agent(s) used a model with no price in the table; their cost is left out.')
 

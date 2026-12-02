@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -24,8 +25,8 @@ const usage = (input: number, write: number, read: number, output: number) => ({
   input_tokens: input, cache_creation_input_tokens: write, cache_read_input_tokens: read, output_tokens: output,
 });
 
-function writeRun(id: string, agents: Record<string, { label: string; records: unknown[] }>, runFile?: unknown) {
-  const dir = join(sess, 'subagents', 'workflows', id);
+function writeRun(id: string, agents: Record<string, { label: string; records: unknown[] }>, runFile?: unknown, at = sess) {
+  const dir = join(at, 'subagents', 'workflows', id);
   mkdirSync(dir, { recursive: true });
   const journal: unknown[] = [{ type: 'launched' }];
   for (const [aid, a] of Object.entries(agents)) {
@@ -36,8 +37,8 @@ function writeRun(id: string, agents: Record<string, { label: string; records: u
   }
   writeFileSync(join(dir, 'journal.jsonl'), jsonl(journal));
   if (runFile) {
-    mkdirSync(join(sess, 'workflows'), { recursive: true });
-    writeFileSync(join(sess, 'workflows', `${id}.json`), JSON.stringify(runFile));
+    mkdirSync(join(at, 'workflows'), { recursive: true });
+    writeFileSync(join(at, 'workflows', `${id}.json`), JSON.stringify(runFile));
   }
 }
 
@@ -105,9 +106,11 @@ describe('run-records extract', () => {
     const [worker] = lines(join(out, 'demo', FINISHED, 'agents.jsonl')).filter((a) => a.role === 'worker');
     expect(worker).toMatchObject({ task: '1.1', round: null, calls: 2, usage: { fresh: 10, cacheWrite: 1000, cacheRead: 11000, output: 300 },
       peakContext: 6010, tools: { Bash: 1 }, toolErrors: 1, permission: { accept: 1 }, lastText: 'PR opened', phase: 'Build', seconds: 60 });
-    // m1: 10*2 + 1000*4 + 5000*0.1 + 200*10 = 6520; m2: 6000*0.1 + 100*10 = 1600 (per million, 1-hour writes)
-    expect(worker.cost.cache1h).toBeCloseTo(0.00812, 6);
-    expect(worker.cost.cache5m).toBeCloseTo(0.00662, 6);
+    // These calls carry no 5m/1h split, so the writes are a range. m1: 10*2 + 1000*2.5 (or *4) + 5000*0.1 + 200*10;
+    // m2: 6000*0.1 + 100*10 (per million).
+    expect(worker.usage).toMatchObject({ cacheWrite1h: 0, cacheWriteUnsplit: 1000 });
+    expect(worker.cost.low).toBeCloseTo(0.00662, 6);
+    expect(worker.cost.high).toBeCloseTo(0.00812, 6);
   });
 
   it('leaves the cost of an unpriced model null and reads the round from the label', () => {
@@ -158,7 +161,7 @@ describe('run-records extract', () => {
   it('summarises tokens and cost per role', async () => {
     const md = await records(['--summary', join(out, 'demo', FINISHED)]);
     expect(md).toContain('Human messages during the runs: 1.');
-    expect(md).toMatch(/\| worker \| 1 \| 2 \| 10 \| 1,000 \| 11,000 \| 300 \| 1 \| 0\.01 \(0\.01\) \| 100\.0% \|/);
+    expect(md).toMatch(/\| worker \| 1 \| 2 \| 10 \| 1,000 \| 11,000 \| 300 \| 1 \| 0\.01 \| 100\.0% \|/);
     expect(md).toContain('1 agent(s) used a model with no price in the table');
   });
 });
@@ -166,5 +169,129 @@ describe('run-records extract', () => {
 describe('run-records usage', () => {
   it('exits 2 without --out or --summary', async () => {
     await expect(run('python3', ['-I', script])).rejects.toMatchObject({ code: 2 });
+  });
+});
+
+describe('run-records pricing, redaction and bad input', () => {
+  const projects2 = join(scratch, 'projects2');
+  const sessB = join(projects2, '-Users-x-dev-edge', 'sessB');
+  const out2 = join(scratch, 'out2');
+  const E1 = 'wf_aaaa0000-001';
+  const E2 = 'wf_bbbb0000-002';
+  const E3 = 'wf_cccc0000-003';
+  const split = (w5: number, w1: number) => ({ ...usage(0, w5 + w1, 0, 0), cache_creation: { ephemeral_5m_input_tokens: w5, ephemeral_1h_input_tokens: w1 } });
+  // Each marker is the secret part of one shape; none may reach any record file.
+  const SECRETS: Record<string, string> = {
+    redisNoUser: 'redis://:hunter2secret@cache.example:6379',
+    bearer: 'curl -H "Authorization: Bearer opaqueBearerValue123" https://api.example',
+    httpsUserinfo: 'git clone https://deploy:webpass99@git.example/repo.git',
+    stripe: `STRIPE=sk_live_${'Z'.repeat(24)}`,
+    passwordWithAt: 'psql postgres://u:pa@sstail@db.example/app',
+    openai: `OPENAI_API_KEY=sk-proj-${'Q'.repeat(30)}`,
+    pem: '-----BEGIN RSA PRIVATE KEY-----\nMIIsecretbody\n-----END RSA PRIVATE KEY-----',
+  };
+  const MARKERS = ['hunter2secret', 'opaqueBearerValue123', 'webpass99', 'Z'.repeat(24), 'sstail', 'Q'.repeat(30), 'MIIsecretbody', 'ghp_'];
+  const hashes = (dir: string): Record<string, string> => {
+    const h: Record<string, string> = {};
+    for (const name of readdirSync(dir, { recursive: true }) as string[]) {
+      const p = join(dir, name);
+      if (statSync(p).isFile()) h[name] = createHash('sha256').update(readFileSync(p)).digest('hex');
+    }
+    return h;
+  };
+  const allText = (dir: string) => (readdirSync(dir, { recursive: true }) as string[])
+    .map((n) => join(dir, n)).filter((p) => statSync(p).isFile()).map((p) => readFileSync(p, 'utf8')).join('\n');
+  let before: Record<string, string>;
+  let first: Record<string, number>;
+
+  beforeAll(async () => {
+    mkdirSync(sessB, { recursive: true });
+    writeFileSync(`${sessB}.jsonl`, jsonl([
+      { type: 'user', timestamp: '2026-12-01T09:00:00.000Z', message: { role: 'user', content: `use ${SECRETS.redisNoUser}` } },
+      123,
+    ]));
+    const cmds = Object.values(SECRETS).map((c, i) => ({ type: 'assistant', timestamp: '2026-12-01T10:00:00.000Z',
+      message: { id: `s${i}`, model: 'claude-sonnet-5-5', usage: usage(0, 0, 0, 0), content: [{ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command: c } }] } }));
+    writeRun(E1, {
+      x1: { label: 'worker:1.1', records: [
+        ...cmds,
+        { type: 'assistant', timestamp: '2026-12-01T10:00:01.000Z', message: { id: 'u1', model: 'claude-sonnet-5-5', usage: usage(0, 0, 0, 0),
+          // An unknown tool keeps 120 characters of its input: the token sits across that cut.
+          content: [{ type: 'tool_use', id: 'tu-x', name: 'mcp__x__y', input: { pad: 'p'.repeat(88), token: `ghp_${'B'.repeat(36)}` } }] } },
+        { type: 'assistant', timestamp: '2026-12-01T10:00:02.000Z', message: { id: 'p1', model: 'claude-sonnet-5-5', usage: split(1_000_000, 0),
+          content: [{ type: 'text', text: `done; key ${SECRETS.pem} and ${SECRETS.stripe}` }] } },
+        123,
+        null,
+        { type: 'assistant', timestamp: '2026-12-01T10:00:03.000Z', message: { id: 'ok', model: 'claude-sonnet-5-5', usage: usage(0, 0, 0, 0),
+          content: [{ type: 'tool_use', id: 'tu-ok', name: 'Bash', input: { command: 'ls -la /tmp/work' } }] } },
+      ] },
+      x2: { label: 'critic:1.1 r1', records: [
+        { type: 'assistant', timestamp: '2026-12-01T10:01:00.000Z', message: { id: 'p2', model: 'claude-sonnet-5-5', usage: split(0, 1_000_000), content: [] } },
+      ] },
+      x3: { label: 'ci:1.1', records: [
+        // Over 100,000 prompt tokens: Haiku's long-prompt tier. 50000*0.5 + 60000*0.05 + 1000*2.5 = 30500 per million.
+        { type: 'assistant', timestamp: '2026-12-01T10:02:00.000Z', message: { id: 'h1', model: 'claude-haiku-5-5',
+          usage: { ...usage(50_000, 0, 60_000, 1000), cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } }, content: [] } },
+      ] },
+    }, { workflowName: 'wave-loop', status: 'completed', script: '//', args: { project: { name: 'Edge' }, wave: '1', notes: SECRETS.bearer },
+      result: { project: 'Edge', wave: '1', note: SECRETS.httpsUserinfo } }, sessB);
+    appendFileSync(join(sessB, 'subagents', 'workflows', E1, 'journal.jsonl'), '42\n["not", "an", "object"]\n');
+    // args is a string, and the writes carry no split: the run must still be extracted, and so must the run after it.
+    writeRun(E2, { y1: { label: 'worker:2.1', records: [
+      { type: 'assistant', timestamp: '2026-12-01T11:00:00.000Z', message: { id: 'q1', model: 'claude-sonnet-5-5', usage: usage(0, 1_000_000, 0, 0), content: [] } },
+    ] } }, { workflowName: 'wave-loop', status: 'completed', args: 'not an object', result: 'nor this' }, sessB);
+    writeRun(E3, {
+      z1: { label: 'worker:3.1', records: [{ type: 'assistant', timestamp: '2026-12-01T12:00:00.000Z', message: { id: 'r1', model: 'claude-sonnet-5-5', usage: usage(1, 0, 0, 1), content: [] } }] },
+      z2: { label: 'critic:3.1 r1', records: [{ type: 'assistant', timestamp: '2026-12-01T12:01:00.000Z', message: { id: 'r2', model: 'claude-sonnet-5-5', usage: usage(1, 0, 0, 1), content: [] } }] },
+    }, { workflowName: 'wave-loop', status: 'completed', args: { project: { name: 'Edge' }, wave: '3' } }, sessB);
+    before = hashes(projects2);
+    first = JSON.parse(await records(['--out', out2, '--projects', projects2]));
+  });
+
+  it('extracts every run despite non-object lines and a string args, and never changes the sources', () => {
+    expect(first).toMatchObject({ extracted: 3, unchanged: 0 });
+    expect(JSON.parse(readFileSync(join(out2, 'unknown', E2, 'manifest.json'), 'utf8'))).toMatchObject({ status: 'completed', wave: null });
+    expect(hashes(projects2)).toEqual(before);
+  });
+
+  it('prices each cache write at the rate its call recorded, and Haiku long prompts at the long tier', () => {
+    const byRole = Object.fromEntries(lines(join(out2, 'edge', E1, 'agents.jsonl')).map((a) => [a.role, a]));
+    expect(byRole.worker.cost).toEqual({ low: 2.5, high: 2.5 });
+    expect(byRole.worker.usage).toMatchObject({ cacheWrite: 1_000_000, cacheWrite1h: 0, cacheWriteUnsplit: 0 });
+    expect(byRole.critic.cost).toEqual({ low: 4, high: 4 });
+    expect(byRole.ci.cost.low).toBeCloseTo(0.0305, 6);
+    expect(byRole.ci.cost.high).toBeCloseTo(0.0305, 6);
+  });
+
+  it('redacts every secret shape in every record file, before shortening', () => {
+    const text = allText(out2);
+    for (const m of MARKERS) expect(text, m).not.toContain(m);
+    expect(text).toContain('ls -la /tmp/work');
+    expect(text).toContain('redis://:[REDACTED]@cache.example');
+    expect(text).toContain('postgres://u:[REDACTED]@db.example');
+  });
+
+  it('summarises exact cost as one figure and unsplit writes as a range', async () => {
+    const exact = await records(['--summary', join(out2, 'edge', E1)]);
+    expect(exact).toMatch(/\| critic \| 1 \| 1 \| 0 \| 1,000,000 \| 0 \| 0 \| \d+ \| 4\.00 \| 61\.\d% \|/);
+    expect(exact).toMatch(/\| worker \| 1 \| \d+ \| 0 \| 1,000,000 \| 0 \| 0 \| \d+ \| 2\.50 \|/);
+    expect(exact).not.toContain('no 5-minute/1-hour split');
+    const range = await records(['--summary', join(out2, 'unknown', E2)]);
+    expect(range).toContain('| 2.50 to 4.00 |');
+    expect(range).toContain('1,000,000 cache-write tokens carry no 5-minute/1-hour split');
+  });
+
+  it('leaves a missing directory out of the summary', async () => {
+    const md = await records(['--summary', join(out2, 'nope'), join(out2, 'edge', E1)]);
+    expect(md).toContain('Runs: 1.');
+  });
+
+  it('re-extracts a changed run, keeps the fuller record when agent files are swept, and --force redoes all', async () => {
+    appendFileSync(join(sessB, 'subagents', 'workflows', E3, 'agent-z1.jsonl'), jsonl([{ type: 'user', timestamp: '2026-12-01T12:00:05.000Z', message: { content: 'x' } }]));
+    expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ extracted: 1, unchanged: 2 });
+    rmSync(join(sessB, 'subagents', 'workflows', E3, 'agent-z2.jsonl'));
+    expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ extracted: 0, keptFuller: 1, unchanged: 2 });
+    expect(JSON.parse(readFileSync(join(out2, 'edge', E3, 'manifest.json'), 'utf8')).agents).toBe(2);
+    expect(JSON.parse(await records(['--out', out2, '--projects', projects2, '--force']))).toMatchObject({ extracted: 3 });
   });
 });
