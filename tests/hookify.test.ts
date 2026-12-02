@@ -83,6 +83,16 @@ describe('block-commit-on-main pattern', () => {
   ])('allows %s', (_name, cmd) => {
     expect(pattern.test(cmd)).toBe(false);
   });
+
+  // The rule runs on every Bash command: long runs of redirection characters must not backtrack.
+  it.each([
+    ['a run of >&>', `${g('push', 'origin feat/x ')}${'>&>'.repeat(200)} log`],
+    ['100 KB of >&', `${g('push', 'origin feat/x ')}${'>&'.repeat(50_000)}`],
+  ])('answers quickly on %s', (_name, cmd) => {
+    const t0 = performance.now();
+    expect(pattern.test(cmd)).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
 });
 
 // The credential rule: a single-line pattern that is a valid JavaScript regular expression with no inline flags

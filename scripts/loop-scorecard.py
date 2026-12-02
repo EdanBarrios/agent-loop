@@ -349,6 +349,8 @@ def agent_cost(a):
     c = a.get("cost")
     if not isinstance(c, dict):
         return None
+    if any(isinstance(c.get(k), bool) for k in ("low", "high", "cache5m", "cache1h")):
+        return None
     try:
         low = float(c.get("low", c.get("cache5m")))
         high = c.get("high", c.get("cache1h"))
@@ -385,7 +387,7 @@ def cost_section(records, rows):
             continue
         role = str(a.get("role") or "?")
         task = a.get("task") if isinstance(a.get("task"), str) and a.get("task") in task_ids else None
-        calls = a.get("calls") if isinstance(a.get("calls"), int) else 0
+        calls = a.get("calls") if isinstance(a.get("calls"), int) and not isinstance(a.get("calls"), bool) else 0
         for key, table in ((role, by_role), (task, by_task)):
             r = table.setdefault(key, [0, 0, 0.0, 0.0])
             r[0] += 1
@@ -418,12 +420,12 @@ def cost_section(records, rows):
     lines.append("")
     started = sum(1 for r in rows if r["started"])
     merged_n = sum(1 for r in rows if r["merged"])
-    if started:
+    if started and tot[0]:
         lines.append(f"- Cost per started task: {money(tot[2] / started, tot[3] / started)} ({started} started)")
-    if merged_n:
+    if merged_n and tot[0]:
         lines.append(f"- Cost per merged task: {money(tot[2] / merged_n, tot[3] / merged_n)} ({merged_n} merged)")
     if unpriced:
-        lines.append(f"- Not priced: {unpriced} agent(s) on a model with no price; their cost is left out.")
+        lines.append(f"- Not priced: {unpriced} agent(s) on a model with no price or with a malformed cost; their cost is left out.")
     if missing:
         lines.append("- No run records for: " + ", ".join(missing) + "; the cost covers the other runs only.")
     if not tot[0]:

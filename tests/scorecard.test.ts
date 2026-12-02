@@ -499,6 +499,11 @@ describe('loop-scorecard.py --records', { timeout: 120_000 }, () => {
     const md = await scorecard(['1', '2026-12-01', output, '--records', r]);
     expect(md).toContain('- Total cost: not priced (no agent in the run records has a priced model)');
     expect(row(md, '## Cost', '**Total**')?.[4]).toBe('n/a');
+    expect(md).not.toContain('- Cost per');
+    // A boolean is not a cost or a call count.
+    writeRun(r, RID, [agent('worker', '1.1', true as unknown as number, { low: true, high: true })]);
+    const bools = await scorecard(['1', '2026-12-01', output, '--records', r]);
+    expect(bools).toContain('- Total cost: not priced (no agent in the run records has a priced model)');
   });
 
   it('notes unpriced agents in the Total cost signal', async () => {
