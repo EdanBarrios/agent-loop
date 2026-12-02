@@ -7,6 +7,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { enqueueRun, listRuns, readRun, runRun } from '../bench/ci.js';
 // @ts-expect-error plain JavaScript module with JSDoc
 import { runGh } from '../bench/fake-gh.js';
+// @ts-expect-error plain JavaScript module with JSDoc
+import { revertListCommand } from '../claude/lib/merge.js';
 
 // Fake GitHub for the benchmark: bench/bin/gh answers the subcommands the loop uses from a bare remote and a state
 // directory ($BENCH_STATE), and the runs come from the local CI of bench/ci.js. Real git, no network, no agent.
@@ -374,6 +376,22 @@ describe('pr list, pr edit, pr ready', () => {
     expect(json(gh(f, ['pr', 'view', '1', '--json', 'mergedAt'])).mergedAt).toBe(at);
     expect(json(gh(f, ['pr', 'list', '--state', 'open', '--json', 'number']))).toEqual([]);
     expect(json(gh(f, ['pr', 'list', '--json', 'number'])).length).toBe(0);
+  });
+
+  // 2.5.6: merge-pr.js asks for an earlier revert PR before it reverts. The fake must answer that exact command, or every
+  // bench revert stops as "cannot be read".
+  it('answers the revert guard\'s exact command: none, then the revert PR by its head, open and after its merge', () => {
+    const f = setup();
+    const args = revertListCommand(1).split(' ').slice(1);
+    expect(revertListCommand(1)).toBe('gh pr list --head revert/pr-1 --state all --json number,state');
+    branch(f, 'task/a', { 'a.txt': 'a\n' });
+    create(f, 'task/a');
+    expect(json(gh(f, args))).toEqual([]);
+    branch(f, 'revert/pr-1', { 'r.txt': 'r\n' });
+    create(f, 'revert/pr-1');
+    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'OPEN' }]);
+    expect(gh(f, ['pr', 'merge', '2', '--merge', '--delete-branch']).code).toBe(0);
+    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'MERGED' }]);
   });
 
   it('prints pr list as gh prints it off a terminal: number, title, branch, state', () => {

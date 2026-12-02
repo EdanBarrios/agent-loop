@@ -289,8 +289,9 @@ describe('2.1 (b) a far-out usage limit pauses the wave', () => {
     expect(limited.out.state['9.1']).toBe('paused');
     expect(limited.escalations).toHaveLength(1);
 
+    // 2.5.6: a null runs the probe first (unanswered here, so null): the wave pauses after one critic call.
     const nothing = await runWave({ ...happy, 'critic:9.1 r1': null });
-    expect(nothing.calls.filter((c) => c.startsWith('critic:'))).toHaveLength(2);
+    expect(nothing.calls.filter((c) => c.startsWith('critic:'))).toHaveLength(1);
     expect(nothing.out.gate).toBe('PAUSED');
     expect(nothing.out.paused.resetText).toBeNull();
   });

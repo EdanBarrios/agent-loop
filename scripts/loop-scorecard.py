@@ -217,7 +217,7 @@ def load(path):
 def merge_results(paths):
     """Merge several output files of one wave: agents accumulate, a task's later record replaces its earlier
     one (rounds accumulate), escalations and reality gaps from every run are kept, decisions are keyed by id."""
-    result = {"gate": "?", "models": {}, "tasks": {}, "escalations": [], "decisions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
+    result = {"gate": "?", "failCause": None, "models": {}, "tasks": {}, "escalations": [], "decisions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
     agents = []
     decisions = {}
     anon = 0
@@ -225,6 +225,8 @@ def merge_results(paths):
         r, a = load(path)
         agents.extend(a)
         result["gate"] = r.get("gate", "?")
+        # wave-loop 2.5.6: the worst escalation cause of a FAIL (infra, other or defect); the last run's, like the gate.
+        result["failCause"] = r.get("failCause") if isinstance(r.get("failCause"), str) else None
         result["loopVersions"].append(r.get("loopVersion"))
         if r.get("models"):
             result["models"] = r["models"]
@@ -722,7 +724,8 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None, reco
     out = []
     out.append(f"# Wave {wave} loop scorecard")
     out.append("")
-    out.append(f"Date: {date}. Gate: **{result.get('gate', '?')}** after {runs} run(s). Loop: {loop_line}. Source: Workflow run output; requested models from the result, served models from the agent records.")
+    fail_cause = f" (cause: {result['failCause']})" if result.get("failCause") else ""
+    out.append(f"Date: {date}. Gate: **{result.get('gate', '?')}**{fail_cause} after {runs} run(s). Loop: {loop_line}. Source: Workflow run output; requested models from the result, served models from the agent records.")
     out.append("")
     out.append("## Flags")
     out.append("")
@@ -856,7 +859,7 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None, reco
     if escaped_from and ignored_note(ignored):
         out.append(f"- Escaped file: {ignored_note(ignored)}")
     out.append(f"- Merge failures: {merge_failures}")
-    out.append(f"- Escalations: {len(escalations)}" + ("" if not escalations else " (" + "; ".join(f"{e.get('task')}: {e.get('what')}" for e in escalations) + ")"))
+    out.append(f"- Escalations: {len(escalations)}" + ("" if not escalations else " (" + "; ".join(escalation_text(e) for e in escalations) + ")"))
     out.append(cost_signal)
     out.append(f"- Total tokens: {total_tokens:,}")
     out.append(f"- Total agent minutes: {total_minutes:.1f}")
@@ -879,6 +882,13 @@ TIMING_COLUMNS = (
     ("Fix rounds", "fix"),
 )
 AGENT_PHASES = ("build", "review", "fix")
+
+
+def escalation_text(e):
+    """One escalation as the signals list shows it: `task: what`, with its cause in brackets when the result has one
+    (wave-loop 2.5.6: infra, defect or other)."""
+    cause = e.get("cause")
+    return f"{e.get('task')}: {e.get('what')}" + (f" [{cause}]" if isinstance(cause, str) and cause else "")
 
 
 def task_of(label):

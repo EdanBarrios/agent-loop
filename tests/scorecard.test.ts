@@ -94,6 +94,22 @@ describe('loop-scorecard.py', { timeout: 120_000 }, () => {
     expect(md).toContain('| 2.1 | 1 | defect | Off by one in the table |');
   });
 
+  it('shows each escalation\'s cause and the cause of a FAIL (wave-loop 2.5.6), and nothing extra for older results', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scorecard-cause-'));
+    const base = { project: 'demo', wave: '1', loopVersion: '2.5.6', models: {}, state: {}, tasks: {}, decisions: [], reality: null };
+    const withCause = join(dir, 'cause.json');
+    writeFileSync(withCause, JSON.stringify({ result: { ...base, gate: 'FAIL', failCause: 'infra', escalations: [{ task: '1.1', what: 'main check relay returned nothing', question: 'q', cause: 'infra' }, { task: '1.2', what: 'main not verified after 1.1', question: 'q', cause: 'infra', causeFrom: ['1.1'] }] }, workflowProgress: [] }));
+    const md = await scorecard(['1', '2026-12-02', withCause]);
+    expect(md).toContain('Gate: **FAIL** (cause: infra) after 1 run(s)');
+    expect(md).toContain('- Escalations: 2 (1.1: main check relay returned nothing [infra]; 1.2: main not verified after 1.1 [infra])');
+
+    const older = join(dir, 'older.json');
+    writeFileSync(older, JSON.stringify({ result: { ...base, loopVersion: '2.5.5', gate: 'FAIL', escalations: [{ task: '1.1', what: 'critic STOP', question: 'q' }] }, workflowProgress: [] }));
+    const md2 = await scorecard(['1', '2026-12-02', older]);
+    expect(md2).toContain('Gate: **FAIL** after 1 run(s)');
+    expect(md2).toContain('- Escalations: 1 (1.1: critic STOP)');
+  });
+
   it('prints unknown for an unrecorded served model and does not flag it', async () => {
     const md = await scorecard(['2', '2026-10-30', fixture('scorecard-v2-decisions.json')]);
     const header = row(md, '## Roles', 'Role')!;

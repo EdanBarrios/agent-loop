@@ -137,8 +137,10 @@ tail. A task parked for another reason stays parked with its own escalation. The
 result gains `paused: { resetsAt, resetText, tasks }` and `gate: "PAUSED"`; the key is absent from any other result.
 `resetsAt` is always `null` there: the workflow has no clock, so compute it from `resetText` with a clock and wait for it.
 The machine gate, the reality gate and the integration review do not run. A short limit (one that resets soon) does not
-pause: the task parks as before, and the critic's own swap to the fallback model still comes first. After the reset, relaunch
-the `paused` tasks as you relaunch parked ones (below). `chain-loop` stops on any gate other than `PASS`, so `PAUSED` stops a chain.
+pause: the task parks as before, and the critic's own swap to the fallback model on a usage-limit error still comes
+first (a `null` from the critic runs the probe first since 2.5.6; see "Retries and failure causes" below). After the
+reset, relaunch the `paused` tasks as you relaunch parked ones (below). `chain-loop` stops on any gate other than
+`PASS`, so `PAUSED` stops a chain.
 
 Relaunches (2.3.1):
 - A dependency that is not in the relaunch was left out because it merged in an earlier run of the wave. Before 2.5.0 the
@@ -153,21 +155,31 @@ Relaunches (2.3.1):
   merged (with `mainCi`, main's run is then checked by `--verify-main` as after any deferred merge; without it the
   result says `mainCheck: "unverified"`). Anything else escalates as before. Warden 3.3 (PR #45) had merged when its
   relay was killed and was parked anyway.
-- **A FAIL with only infrastructure causes (2.5.5).** The gate does not tell infrastructure failures from defects:
-  any escalation fails it. Typical infrastructure causes are a relay that printed no JSON line, a CI wait that
-  returned early, `--verify-main` without a verdict, and a task held only because main was unverified. When a FAIL
+- **A FAIL with only infrastructure causes (2.5.5).** Any escalation fails the gate, whatever its cause. Since 2.5.6
+  each escalation names its cause and the result gives `failCause` (see "Retries and failure causes" below). Typical
+  infrastructure causes are a relay that printed no JSON line, a CI wait that returned early, `--verify-main` without
+  a verdict, and a task held only because main was unverified. When a FAIL
   has only such causes, the tasks that are done but unmerged may be merged by hand instead of re-run, and then only
   what is left is relaunched. Every condition below must hold. If one does not, relaunch the parked tasks as above.
   1. The escalations name no defect: no critic FIX or STOP left open, no red CI, no reality-gate block and no
-     integration finding at or above `integrationGate`.
-  2. Each task to merge has a critic MERGE as its last round in the result, and its head was pushed before that
-     critic started. The result does not record the head the critic reviewed, so compare two times:
+     integration finding at or above `integrationGate`. From 2.5.6 the result says so: `failCause` is `infra`. A
+     `failCause` of `other` needs a look first (a permission block is not infrastructure); `defect` rules the route out.
+  2. Each task to merge has a critic MERGE as its last round in the result, and that MERGE was for the head that will be
+     merged. From 2.5.6 the round records `prHeadSha`, the head the critic says it reviewed, and `criticModel`, the
+     model that answered: compare `prHeadSha` with the PR's head now, the full 40-character sha from
+     `gh pr view <n> --json headRefOid`. They must be equal. `prHeadSha` is the critic's own answer, so the times
+     below are the independent check, and the only one for a result before 2.5.6, which records no head. Compare two
+     times:
      - The critic's start is the `start` field of the `critic:<id> r<n>` row in the run's records (`agents.jsonl` from
        `run-records.py`). Without records, use the first `timestamp` in that agent's transcript,
        `agent-<agentId>.jsonl`; the run's `journal.jsonl` maps the label to the agentId (its entries carry no time).
        With two critic rows in a round (a swap or a retry), use the last one, the one that returned MERGE.
      - The head's push time is the `createdAt` of its CI run: `gh run list --commit <head sha> --json createdAt`.
-       Not the commit date, which can be older than the push.
+       Not the commit date, which can be older than the push. Pass the full 40-character sha from
+       `gh pr view <n> --json headRefOid`: a short sha makes `gh run list --commit` return `[]` without an error. `[]`
+       means the condition is not shown, so it fails. With several runs (a re-run), the earliest `createdAt` is the
+       push. This proxy needs GitHub Actions: with another CI, use that system's time for the first run on the commit,
+       or treat the condition as not shown.
 
      The push must come before the critic's start. A "Sync branch with upstream before merge" commit, pushed by a
      merge relay whose output was then lost, is later than the critic and fails this condition. That errs on the safe
@@ -182,11 +194,54 @@ Relaunches (2.3.1):
   line. Its `outcome` and `mainCheck` are the check of main after that merge. Go on to the next PR only when
   `outcome` is `merged` and `mainCheck` is `green`, or `skipped:unchanged` with `reuseTreeCi`. Stop on anything else:
   `reverted` means main went red and the merge was undone. The script waits for CI, and that can outlast the Bash
-  tool's 10-minute limit: run it in a
-  terminal, or with a longer timeout. Then relaunch the wave with only what is still unmerged, usually `tasks: []`
+  tool's 10-minute limit: run it in a terminal, or with a longer timeout. Then relaunch the wave with only what is
+  still unmerged, usually `tasks: []`
   and the tail. Record what you merged by hand in the scorecard notes. A project's wave 1 (loop 2.5.1, Dec 2026) took
   this route: two PRs merged by hand, then a tail-only relaunch passed the gate. Merging on an earlier verdict is a
   human decision; the loop never does it by itself.
+
+### Retries and failure causes (2.5.6)
+
+From a project's wave 1 (loop 2.5.1, Dec 2026), where a server overload and two relays that returned early failed the
+gate with no defect behind it.
+
+**The check on main is run once more.** A `--verify-main` relay that ran but printed no JSON line is run once more with
+the same command (label `main:<id> retry`, or `main:<id> c<n> retry` for a later watch call). A second miss escalates
+`merge-pr.js --verify-main printed no JSON line twice`. A relay that was blocked or returned nothing is not run again. The
+repeat is safe: `--verify-main` only reads unless main is red, and `merge-pr.js` now opens no revert PR when one for the
+PR exists already, in any state, or when that list cannot be read (outcome `error`, exit 4). So a run whose output was
+lost after it reverted cannot revert twice. A check on main that ends in any line but `merged` or `reverted` (an error,
+such as that refusal, or `locked`) now leaves main unverified, so with `settleMain` no further merge starts; before
+2.5.6 only a check with no verdict did. `wait-ci.js` relays already ran once more on a missing JSON line, and the
+merge itself is still never re-run: a lost merge output goes to the read-only `--state` check, as before.
+
+**A critic that returns nothing.** A `null` from the critic is no longer read as a usage limit. The probe runs first (a
+`null` probe, or one that hits a usage limit, pauses the wave, as for any agent). Then the same model is asked once
+more (`critic:<id> r<n> again`). Only a second `null` moves that one call to the fallback model,
+`critic:<id> r<n> fallback`. `models.critic` does not change, and the next critic call starts on the configured model.
+A `null` on the fallback model pauses the wave, as before. A usage-limit error still swaps the critic for the rest of the
+wave, with no probe, and `models.critic` records it (`swappedFrom`, `reason: "usage_limit"`). Before 2.5.6 one 529
+moved every later critic of the wave, and the integration review, to the fallback.
+
+**What a round records.** Each `tasks[id].rounds[n]` has `prHeadSha` (the head the critic says it reviewed, as it gave
+it) and `criticModel` (`{ model, effort }` of the call that answered). Both are `null` for a round with no critic answer,
+such as the fast lane or a CI-only FIX. A round that reused an earlier MERGE (`criticSkipped`) carries that MERGE's.
+
+**Each escalation has a cause.** `escalations[i].cause` is one of:
+
+| cause | when |
+|---|---|
+| `infra` | the loop knows it was the tooling or a service: a worker, merger or relay that returned nothing or printed no JSON line, the merge lock held |
+| `defect` | a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red again, a sync conflict after its fix round, an integration finding, a reality block |
+| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read, a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
+
+An escalation that only follows another (`dependency <id> parked`, `main not verified after <id>`, `tail not run`,
+`unschedulable`) takes the worst cause of the tasks it names (`defect`, then `other`, then `infra`; `other` when they
+have none) and lists them in `causeFrom`. The result's `failCause` is the worst cause of a FAIL, and `null` for PASS or
+PAUSED. A FAIL stays a FAIL: chain-loop stops on any escalation as before, and only logs and returns the cause
+(`stop (gate_fail)`, with `failCause` beside it). The scorecard prints the cause after the gate,
+`Gate: **FAIL** (cause: infra)`, and after each escalation, in brackets. `failCause: infra` is condition 1 of the
+recipe above, not a licence: merging on an earlier verdict stays a human decision.
 
 ### Wave-loop wiring (2.5.0)
 

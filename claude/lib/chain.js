@@ -93,8 +93,10 @@ export async function runChain({ project, waves, workflow, log = () => {}, gates
     if (i === waves.length - 1) break;
     const rate = firstPassRate(result);
     const decision = shouldContinue(result, project, ids[i + 1], rate);
-    log(`Chain after wave ${ids[i]}: gate ${result.gate}, first-pass ${Math.round(rate * 100)}%, ${decision.go ? `continue to wave ${ids[i + 1]}` : `stop (${decision.reason})`}`);
-    if (!decision.go) return { waves: results, stoppedBecause: String(decision.reason), remaining: ids.slice(i + 1) };
+    // failCause (wave-loop 2.5.6: infra, other or defect) is shown and returned; it never changes the decision.
+    const cause = typeof result.failCause === 'string' ? result.failCause : null;
+    log(`Chain after wave ${ids[i]}: gate ${result.gate}${cause ? ` (cause ${cause})` : ''}, first-pass ${Math.round(rate * 100)}%, ${decision.go ? `continue to wave ${ids[i + 1]}` : `stop (${decision.reason})`}`);
+    if (!decision.go) return { waves: results, stoppedBecause: String(decision.reason), remaining: ids.slice(i + 1), ...(cause ? { failCause: cause } : {}) };
   }
   return { waves: results, stoppedBecause: 'complete', remaining: [] };
 }

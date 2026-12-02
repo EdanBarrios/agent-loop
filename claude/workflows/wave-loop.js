@@ -1011,7 +1011,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.5'
+const LOOP_VERSION = '2.5.6'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1119,6 +1119,7 @@ if (args.gates !== undefined) {
       project: NAME,
       wave: WAVE,
       gate: 'BLOCKED',
+      failCause: null, // 2.5.6: null unless the gate is FAIL
       blockedBy: open.map((g) => g.id),
       blocked: open.map((g) => ({ id: g.id, what: g.what, before: g.before, leadTime: g.leadTime })),
       models: MODELS,
@@ -1463,7 +1464,8 @@ Finally remove the task worktree: cd ${REPO} && git worktree remove --force ${w.
 // nowMs null: a failure counts as far out only when its text says "too far out", and resetsAt stays null (the session
 // computes it from resetText). A far-out limit thrown by any agent, or a bare null that a probe confirms (see
 // probeAfterNull), sets pauseInfo: no new task chain starts, agents already running finish, and the end of the wave
-// turns the tasks that did not run into paused ones (pausePlan). The critic's own swap to CRITIC_FALLBACK still comes first.
+// turns the tasks that did not run into paused ones (pausePlan). The critic's own swap to CRITIC_FALLBACK on a usage-limit error
+// still comes first; a null from the critic runs the probe first, as for any agent (2.5.6, see callCritic).
 let pauseInfo = null // { resetText, failed: [task ids whose chain stopped on the limit] }
 function wavePausedError() {
   const e = new Error('wave paused: usage limit')
@@ -1517,11 +1519,17 @@ async function probeAfterNull(label) {
   log(`${label} returned nothing; the probe ran, so it is not a usage limit`)
 }
 
-// The critic role: a call that throws a usage-limit error, or returns null (the runtime's answer when the subagent dies
-// on a terminal API error such as a usage limit), is retried once on CRITIC_FALLBACK, and the swap is recorded in
-// models.critic, so every later critic call (any task, any round) starts on the fallback. The swap comes first (v2.4): the
+// The critic role. A call that throws a usage-limit error is retried once on CRITIC_FALLBACK, and the swap is recorded in
+// models.critic, so every later critic call (any task, any round) starts on the fallback. That swap comes first (v2.4): the
 // wave pauses only when the fallback call also fails on a far-out limit or returns null. A short limit on the fallback is not
 // retried and returns null, as before. Any other error propagates.
+// A call that returns null (the runtime's answer when the subagent dies on a terminal API error: a usage limit, or a 529 or
+// other server error) is not read as a usage limit any more (2.5.6). In a project's wave 1 (loop 2.5.1, Dec 2026) one 529 moved
+// every later critic of the wave to the fallback model. Now the probe runs first (a usage limit pauses the wave, as for any
+// agent); then the same model is asked once more (label `<label> again`); only a second null moves this one call to
+// CRITIC_FALLBACK (label `<label> fallback`). models.critic does not change, and the next call starts on the same model. A
+// null on the fallback model pauses the wave, as before.
+// Each answer carries reviewedBy { model, effort }: the model that gave it, recorded in the round (roundRecord).
 let criticModel = MODELS.critic
 function isUsageLimit(e) {
   return classifyFailure(e, null).kind === 'usage_limit'
@@ -1529,7 +1537,7 @@ function isUsageLimit(e) {
 function swapCritic(used, reason) {
   if (criticModel === used) {
     criticModel = { ...CRITIC_FALLBACK, swappedFrom: { model: used.model, effort: used.effort }, reason }
-    log(`critic ${reason === 'usage_limit' ? 'hit a usage limit' : 'returned nothing'} on ${used.model}; swapped to ${CRITIC_FALLBACK.model}/${CRITIC_FALLBACK.effort}`)
+    log(`critic hit a usage limit on ${used.model}; swapped to ${CRITIC_FALLBACK.model}/${CRITIC_FALLBACK.effort}`)
   }
 }
 // A failure of the fallback call (or of a first call already on the fallback model): pause on a far-out limit, else null.
@@ -1538,42 +1546,101 @@ function criticFallbackFailed(e, where) {
   log(`critic ${where} hit a usage limit on the fallback model too; not retried again`)
   return null
 }
-async function callCritic(prompt, opts) {
-  const used = criticModel
-  let reason = null
+function reviewedBy(r, m) {
+  return { ...r, reviewedBy: { model: m.model, effort: m.effort } }
+}
+// One call on the fallback model. A null pauses the wave; a far-out limit pauses it; a short limit returns null.
+async function criticOnFallback(prompt, opts, label, where) {
   try {
-    const r = await agent(prompt, { ...opts, ...used })
-    if (r !== null && r !== undefined) return r
-    if (used.model === CRITIC_FALLBACK.model) throw pauseWave(null, 'the critic returned nothing on the fallback model')
-    reason = 'agent_returned_nothing'
+    const r = await agent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
+    if (r === null || r === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model')
+    return reviewedBy(r, CRITIC_FALLBACK)
+  } catch (e) {
+    if (e && e.wavePaused) throw e
+    if (!isUsageLimit(e)) throw e
+    const p = criticFallbackFailed(e, where)
+    if (p) throw p
+    return null
+  }
+}
+// One call on `used`: { r } with its answer (null when it returned nothing), or { limit: true } on a usage-limit error.
+async function criticTry(prompt, opts, label, used) {
+  try {
+    const r = await agent(prompt, { ...opts, label, model: used.model, effort: used.effort })
+    return { r: r === undefined ? null : r }
   } catch (e) {
     if (e && e.wavePaused) throw e
     if (!isUsageLimit(e)) throw e
     if (used.model === CRITIC_FALLBACK.model) {
       const p = criticFallbackFailed(e, 'call')
       if (p) throw p
-      return null
+      return { r: null, done: true }
     }
-    reason = 'usage_limit'
-  }
-  swapCritic(used, reason)
-  try {
-    const r2 = await agent(prompt, { ...opts, model: criticModel.model, effort: criticModel.effort })
-    if (r2 === null || r2 === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model')
-    return r2
-  } catch (e2) {
-    if (e2 && e2.wavePaused) throw e2
-    if (!isUsageLimit(e2)) throw e2
-    const p = criticFallbackFailed(e2, 'retry')
-    if (p) throw p
-    return null
+    return { limit: true }
   }
 }
+async function callCritic(prompt, opts) {
+  const used = criticModel
+  const onLimit = () => {
+    swapCritic(used, 'usage_limit')
+    return criticOnFallback(prompt, opts, opts.label, 'retry')
+  }
+  const first = await criticTry(prompt, opts, opts.label, used)
+  if (first.limit) return onLimit()
+  if (first.done) return null
+  if (first.r !== null) return reviewedBy(first.r, used)
+  await probeAfterNull(opts.label)
+  log(`${opts.label}: the critic returned nothing on ${used.model}; asking the same model once more`)
+  const again = await criticTry(prompt, opts, `${opts.label} again`, used)
+  if (again.limit) return onLimit()
+  if (again.done) return null
+  if (again.r !== null) return reviewedBy(again.r, used)
+  if (used.model === CRITIC_FALLBACK.model) throw pauseWave(null, 'the critic returned nothing twice on the fallback model')
+  log(`${opts.label}: the critic returned nothing twice on ${used.model}; this call alone runs on ${CRITIC_FALLBACK.model}/${CRITIC_FALLBACK.effort}`)
+  return criticOnFallback(prompt, opts, `${opts.label} fallback`, 'fallback')
+}
 
+// v2.5.6: each escalation carries a cause, so the human and the scorecard see why a gate failed. A FAIL stays a FAIL, and
+// chain-loop still stops on any escalation; nothing is recovered automatically.
+//   infra  the loop knows it was the tooling or a service, not the code: a worker, merger or relay that returned nothing or
+//          printed no JSON line, the merge lock held.
+//   defect a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red
+//          again, an integration finding, a reality block.
+//   other  what the loop cannot attribute: a permission block, a worker's question, CI or main still pending at its
+//          timeout (a queue, or a test the PR made hang), a check that never reported, a merge refusal it cannot read, a
+//          preflight problem, a usage limit (a pause, or a short one on both critic models).
+// An escalation that only follows another (a dependency parked, main not verified after a task, the tail not run) is given
+// { from: [task ids] } and takes, when the wave ends, the worst cause of those tasks' escalations (defect, then other, then
+// infra; other when they have none). It keeps causeFrom. failCause on the result is the worst cause of a FAIL.
 const escalations = []
-function escalate(id, what, question) {
-  escalations.push({ task: id, what, question })
-  log(`ESCALATION ${id}: ${what}`)
+const CAUSE_RANK = { infra: 0, other: 1, defect: 2 }
+function escalate(id, what, question, cause) {
+  const e = { task: id, what, question }
+  if (cause && typeof cause === 'object' && Array.isArray(cause.from)) e.causeFrom = cause.from.map(String)
+  else e.cause = ['infra', 'defect', 'other'].includes(cause) ? cause : 'other'
+  escalations.push(e)
+  log(`ESCALATION ${id}${e.cause ? ` [${e.cause}]` : ''}: ${what}`)
+}
+function worstCause(causes) {
+  if (!causes.length) return 'other'
+  return causes.reduce((w, c) => (CAUSE_RANK[c] > CAUSE_RANK[w] ? c : w), 'infra')
+}
+// Sets the cause of every escalation that follows others. A cycle (it cannot happen: tasks form a DAG) counts as other.
+function resolveCauses() {
+  const ofTask = (id, seen) => {
+    if (seen.has(id)) return 'other'
+    const own = escalations.filter((e) => e.task === id)
+    const next = new Set(seen).add(id)
+    return worstCause(own.map((e) => e.cause || worstCause(e.causeFrom.map((d) => ofTask(d, next)))))
+  }
+  for (const e of escalations) {
+    if (!e.cause) e.cause = worstCause(e.causeFrom.map((d) => ofTask(d, new Set([e.task]))))
+  }
+}
+// Resolves every escalation's cause (whatever the gate), then the FAIL's: null unless the gate is FAIL.
+function failCauseOf(gateWord) {
+  resolveCauses()
+  return gateWord === 'FAIL' ? worstCause(escalations.map((e) => e.cause)) : null
 }
 
 let mergeLock = Promise.resolve()
@@ -1585,7 +1652,11 @@ function withMergeLock(fn) {
 
 const results = {}
 
+// prHeadSha is the head the critic says it reviewed (its own answer, as given) and criticModel the model that answered
+// (2.5.6), so "MERGE on the head merged, by which model" can be read from the result. Both are null for a round with no
+// critic answer (the fast lane, a CI-only FIX). A round that reused an earlier MERGE (criticSkipped) carries that MERGE's.
 function roundRecord(round, critic, ci) {
+  const by = critic && critic.reviewedBy && typeof critic.reviewedBy.model === 'string' ? critic.reviewedBy : null
   return {
     round,
     verdict: critic ? critic.verdict : null,
@@ -1594,6 +1665,8 @@ function roundRecord(round, critic, ci) {
     notes: critic ? critic.notes : null,
     checklist: critic ? critic.checklist : [],
     findings: critic ? cleanFindings(critic.findings) : [],
+    prHeadSha: critic && typeof critic.prHeadSha === 'string' && critic.prHeadSha.trim() ? critic.prHeadSha.trim().slice(0, 64) : null,
+    criticModel: by ? { model: by.model, effort: typeof by.effort === 'string' ? by.effort : null } : null,
   }
 }
 
@@ -1803,7 +1876,8 @@ function missingChecklist(list) {
   return criticItems().map((_, i) => i + 1).filter((n) => !have.has(n))
 }
 // A checklist that misses a number gets one more call on the same model (never the swap to CRITIC_FALLBACK) with the missing
-// numbers named; a second miss is kept as is and logged. An empty checklist is not retried (the caller records it).
+// numbers named; a second miss is kept as is and logged. An empty checklist is not retried (the caller records it). The
+// same model is the one that answered (critic.reviewedBy, 2.5.6), which differs from criticModel after a per-call fallback.
 async function completeChecklist(t, tag, prompt, opts, critic) {
   if (!critic || !Array.isArray(critic.checklist) || critic.checklist.length === 0) return critic
   const names = (list) => `item${list.length > 1 ? 's' : ''} ${list.join(', ')}`
@@ -1812,9 +1886,10 @@ async function completeChecklist(t, tag, prompt, opts, critic) {
   const where = `${t.id} critic round ${tag}`
   log(`${where}: checklist has no entry for ${names(first)}; asking once more on the same model`)
   const extra = `\n\nYour previous result had no checklist entry for ${names(first)}. Review again and return the whole result, with one checklist entry for each of items 1 to ${criticItems().length} (evidence a quote from the diff, a file:line or a command output; the word n/a, with pass, for an item that does not apply).`
+  const m = critic.reviewedBy && typeof critic.reviewedBy.model === 'string' ? critic.reviewedBy : criticModel
   let again
   try {
-    again = await ask(prompt + extra, { ...opts, label: `${opts.label} retry`, model: criticModel.model, effort: criticModel.effort })
+    again = await ask(prompt + extra, { ...opts, label: `${opts.label} retry`, model: m.model, effort: m.effort })
   } catch (e) {
     if (e && e.wavePaused) throw e
     log(`${where}: the extra critic call failed (${e && e.message ? e.message : e}); the checklist is recorded as is`)
@@ -1826,7 +1901,7 @@ async function completeChecklist(t, tag, prompt, opts, critic) {
   }
   const second = missingChecklist(again.checklist)
   if (second.length) log(`${where}: checklist: still no entry for ${names(second)} after the second call; recorded as is`)
-  return again
+  return reviewedBy(again, m)
 }
 
 const taskStates = {}
@@ -1861,13 +1936,13 @@ async function awaitCi(t, w, tag, ph, bounded) {
     for (let attempt = 0; attempt < 2 && !line; attempt++) {
       const rr = await relay(command, attempt ? `${base} retry` : base, ph.review)
       if (rr.status === 'blocked') {
-        return { ok: false, what: `CI relay blocked: ${command}`, question: `The permission system refused ${command}${rr.note ? ` (${rr.note})` : ''}. Allow it or run it by hand, then relaunch the wave.` }
+        return { ok: false, what: `CI relay blocked: ${command}`, question: `The permission system refused ${command}${rr.note ? ` (${rr.note})` : ''}. Allow it or run it by hand, then relaunch the wave.`, cause: 'other' }
       }
-      if (rr.status === 'none') return { ok: false, what: 'CI relay returned nothing', question: `Relaunch the wave; it re-runs only parked tasks. Command: ${command}` }
+      if (rr.status === 'none') return { ok: false, what: 'CI relay returned nothing', question: `Relaunch the wave; it re-runs only parked tasks. Command: ${command}`, cause: 'infra' }
       const parsed = parseJsonLine(rr.stdout)
       if (parsed && CI_STATES.includes(parsed.state)) line = parsed
     }
-    if (!line) return { ok: false, what: 'wait-ci.js printed no JSON line twice', question: `Run ${command} by hand and relaunch the wave.` }
+    if (!line) return { ok: false, what: 'wait-ci.js printed no JSON line twice', question: `Run ${command} by hand and relaunch the wave.`, cause: 'infra' }
     spentMin += chunkMin
     if (typeof line.elapsedMs === 'number' && isFinite(line.elapsedMs)) elapsedMs += line.elapsedMs
     last = { state: line.state, failing: Array.isArray(line.failing) ? line.failing : [], logTail: String(line.logTail || ''), polls: line.polls }
@@ -1913,10 +1988,12 @@ async function gatherFacts(t, w, tag, ph) {
 }
 
 // Escalation text for a CI result that is neither green nor red.
+// Cause (2.5.6): other. A run still pending may be a queue or a test the PR made hang, and no check at all may be a CI outage
+// or a workflow that does not trigger: the loop cannot tell which.
 function ciEscalation(decision, ci) {
-  if (ci.state === 'pending') return { what: `CI still pending after ${CI_TIMEOUT_NOTE} (pending-CI timeout); not the worker's fault, so no FIX round`, question: 'Check why the CI run is stuck or queued, then relaunch the wave; it re-runs only parked tasks.' }
-  if (ci.state === 'missing') return { what: 'no CI checks were reported (missing); not the worker\'s fault, so no FIX round and no merge', question: 'Check that the PR triggers CI, then relaunch the wave.' }
-  return { what: decision.reason, question: 'See the workflow transcript.' }
+  if (ci.state === 'pending') return { what: `CI still pending after ${CI_TIMEOUT_NOTE} (pending-CI timeout); not the worker's fault, so no FIX round`, question: 'Check why the CI run is stuck or queued, then relaunch the wave; it re-runs only parked tasks.', cause: 'other' }
+  if (ci.state === 'missing') return { what: 'no CI checks were reported (missing); not the worker\'s fault, so no FIX round and no merge', question: 'Check that the PR triggers CI, then relaunch the wave.', cause: 'other' }
+  return { what: decision.reason, question: 'See the workflow transcript.', cause: 'other' }
 }
 
 // Critic round 2 and later: when the previous critic said MERGE at head H and the only changes since H are CI-only
@@ -1965,14 +2042,14 @@ async function reviewRound(t, w, tag, ph, approved) {
     const c = await ciFirst
     if (!c.ok) {
       rec(null, null)
-      return { action: 'escalate', what: c.what, question: c.question }
+      return { action: 'escalate', what: c.what, question: c.question, cause: c.cause }
     }
     ci = c.ci
     addTiming(t.id, 'ciWaitMs', c.elapsedMs)
     if (ci.state === 'red') {
       if (st.fastFixUsed) {
         rec(null, ci, { lane: 'fast' })
-        return { action: 'escalate', what: 'fast-lane task: CI is red again after its one FIX round', question: `Failing: ${ci.failing.join(', ') || 'unnamed check'}. Look at the PR and relaunch.` }
+        return { action: 'escalate', what: 'fast-lane task: CI is red again after its one FIX round', question: `Failing: ${ci.failing.join(', ') || 'unnamed check'}. Look at the PR and relaunch.`, cause: 'defect' }
       }
       st.fastFixUsed = true
       const d = combineVerdict({ verdict: 'FIX', fixItems: [] }, ci)
@@ -2062,7 +2139,7 @@ async function reviewRound(t, w, tag, ph, approved) {
     }
     if (!res.ok) {
       rec(critic, null, skipped)
-      return { action: 'escalate', critic, what: res.what, question: res.question }
+      return { action: 'escalate', critic, what: res.what, question: res.question, cause: res.cause }
     }
     ci = res.ci
     addTiming(t.id, 'ciWaitMs', res.elapsedMs)
@@ -2111,12 +2188,13 @@ const mergeGate = {
   },
 }
 
-function failedMerge(r, what, question, line) {
+// cause: the escalation's cause (see escalate); other when not given.
+function failedMerge(r, what, question, line, cause) {
   r.merge = { outcome: 'failed', details: line && line.message ? line.message : question, script: line || null }
-  return { kind: 'failed', what, question }
+  return { kind: 'failed', what, question, cause: cause || 'other' }
 }
 
-// Returns { kind: 'merged'|'reverted' } with r.merge set, { kind: 'failed', what, question }, or
+// Returns { kind: 'merged'|'reverted' } with r.merge set, { kind: 'failed', what, question, cause }, or
 // { kind: 'fix', fixItems, notes } when the script refused for a reason one worker round can fix.
 async function mergeStep(t, w, rr, ph, reopen) {
   const r = results[t.id]
@@ -2126,8 +2204,8 @@ async function mergeStep(t, w, rr, ph, reopen) {
     const m = await withMergeLock(() => ask(mergerPrompt(t, w, rr.critic || {}), { label, phase: ph.merge, schema: MERGER_SCHEMA, ...MODELS.merger }))
     if (!m) await probeAfterNull(label)
     r.merge = m
-    if (!m) return { kind: 'failed', what: 'merger agent returned nothing', question: 'Check the PR state by hand and relaunch.' }
-    if (m.outcome === 'failed') return { kind: 'failed', what: 'merge failed', question: m.details }
+    if (!m) return { kind: 'failed', what: 'merger agent returned nothing', question: 'Check the PR state by hand and relaunch.', cause: 'infra' }
+    if (m.outcome === 'failed') return { kind: 'failed', what: 'merge failed', question: m.details, cause: 'other' }
     return { kind: m.outcome === 'merged' ? 'merged' : 'reverted' }
   }
 
@@ -2180,25 +2258,27 @@ async function mergeStep(t, w, rr, ph, reopen) {
     return failedMerge(r, 'merge not run: a merge relay was blocked earlier in this wave', `Not run: ${command}. The earlier block was for ${mergeGate.blocked.command}${mergeGate.blocked.note ? ` (${mergeGate.blocked.note})` : ''}. Allow it, then relaunch the wave.`)
   }
   if (attempt.kind === 'unverified') {
-    return failedMerge(r, `main not verified after ${attempt.after}`, `The check on the default branch after ${attempt.after}'s merge ended without a verdict, so no further merge started (project.settleMain). Check the default branch by hand (revert once if it is red), then relaunch the wave; it re-runs parked tasks. PR #${w.prNumber} was not merged.`)
+    return failedMerge(r, `main not verified after ${attempt.after}`, `The check on the default branch after ${attempt.after}'s merge ended without a verdict, so no further merge started (project.settleMain). Check the default branch by hand (revert once if it is red), then relaunch the wave; it re-runs parked tasks. PR #${w.prNumber} was not merged.`, null, { from: [attempt.after] })
   }
   if (attempt.kind === 'relay') {
     return failedMerge(r, `merge relay blocked: ${command}`, `The permission system refused ${command}${attempt.x.note ? ` (${attempt.x.note})` : ''}. It was not retried and no other way was tried. Allow it or merge PR #${w.prNumber} by hand, then relaunch.`)
   }
   if (attempt.kind === 'locked') {
     const message = String(attempt.line.message || '')
-    return failedMerge(r, `merge locked after ${MERGE_LOCK_RUNS} tries: ${message}`, `Another merge held the merge lock on all ${MERGE_LOCK_RUNS} tries (${message || 'holder not named'}). PR #${w.prNumber} was not merged and no fix round started. Wait for that merge to end, or, if its process is gone, remove the lock directory the message names; then relaunch the wave.`, attempt.line)
+    return failedMerge(r, `merge locked after ${MERGE_LOCK_RUNS} tries: ${message}`, `Another merge held the merge lock on all ${MERGE_LOCK_RUNS} tries (${message || 'holder not named'}). PR #${w.prNumber} was not merged and no fix round started. Wait for that merge to end, or, if its process is gone, remove the lock directory the message names; then relaunch the wave.`, attempt.line, 'infra')
   }
   if (attempt.kind === 'lost') {
     const rr0 = attempt.x
     if (rr0.status === 'none') {
       r.merge = null
-      return { kind: 'failed', what: 'merge relay returned nothing', question: `Check the state of PR #${w.prNumber} by hand and relaunch; the merge was not re-run.` }
+      return { kind: 'failed', what: 'merge relay returned nothing', question: `Check the state of PR #${w.prNumber} by hand and relaunch; the merge was not re-run.`, cause: 'infra' }
     }
     return failedMerge(
       r,
       `merge-pr.js printed no JSON line (not re-run): ${command}`,
       `The merge was not re-run, because a second run on a merged PR reports "refused". Check the state of PR #${w.prNumber} (gh pr view ${w.prNumber} --json state,mergeCommit) and the default branch by hand. Relay exit code ${rr0.exitCode}; output tail: ${tailOf(rr0.stdout, 300) || '(empty)'}`,
+      null,
+      'infra',
     )
   }
   const rr0 = attempt.x
@@ -2218,10 +2298,11 @@ async function mergeStep(t, w, rr, ph, reopen) {
       throw e
     }
     // v2.5 (b): a check that ended without a verdict (pending after its watch calls, a blocked relay, no JSON) starts no
-    // further merge. The flag is set before the waiting merge is released.
-    if (v.failed) mergeGate.markUnverified(t.id)
+    // further merge. The flag is set before the waiting merge is released. Since 2.5.6 so does a check that ended in any
+    // line but merged or reverted (an error, such as a revert the script refused, or locked): main may be red.
+    if (v.failed || !['merged', 'reverted'].includes(String(v.line && v.line.outcome))) mergeGate.markUnverified(t.id)
     if (releaseMain) releaseMain()
-    if (v.failed) return failedMerge(r, v.what, v.question, v.line || line)
+    if (v.failed) return failedMerge(r, v.what, v.question, v.line || line, v.cause)
     line = v.line
     addTiming(t.id, 'mainCheckMs', line.mainCheckMs)
   }
@@ -2239,7 +2320,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
   if (exit === 2) {
     const files = Array.isArray(line.conflictFiles) ? line.conflictFiles : []
     if (files.length) {
-      if (st.conflictFixes >= 1) return failedMerge(r, 'sync conflict again after the conflict fix round', message || files.join(', '), line)
+      if (st.conflictFixes >= 1) return failedMerge(r, 'sync conflict again after the conflict fix round', message || files.join(', '), line, 'defect')
       st.conflictFixes++
       r.merge = { outcome: 'failed', details: message, script: line }
       return {
@@ -2254,7 +2335,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
       return { kind: 'fix', fixItems: d.fixItems, notes: `merge-pr.js refused PR #${w.prNumber}: ${message}` }
     }
     const pending = line.ciState === 'pending'
-    return failedMerge(r, pending ? `merge refused: CI still pending (pending-CI timeout)` : 'merge failed', message, line)
+    return failedMerge(r, pending ? `merge refused: CI still pending (pending-CI timeout)` : 'merge failed', message, line, 'other')
   }
   return failedMerge(r, `merge failed (exit ${exit})`, message, line)
 }
@@ -2277,22 +2358,34 @@ async function stateAfterLostMerge(t, w, ph, label) {
 
 // The deferred check on main: merge-pr.js --verify-main, run outside the merge lock. A call that reports 'pending' (its
 // --timeout-min passed while main's run was still going) is made again, at most MAIN_VERIFY_CALLS times in all. A red main
-// is reverted once by the script, as before. Returns { line } or { failed: true, what, question, line? }.
+// is reverted once by the script, as before. Returns { line } or { failed: true, what, question, line?, cause }.
+// A call whose relay ran but printed no JSON line is run once more (2.5.6; label `<label> retry`): in a project's wave 1
+// (loop 2.5.1, Dec 2026) a relay backgrounded the command and returned before it printed, which left main unverified and
+// held the next merge. A repeat is safe: --verify-main only reads (the PR state, main's CI run) unless main is red, and its
+// one revert is refused when a revert PR for the PR already exists (claude/lib/merge.js), so a run whose output was lost
+// after it reverted cannot revert twice. A blocked relay or one that returned nothing is not run again.
 const MAIN_VERIFY_CALLS = 3
 async function verifyDeferred(t, w, merged, ph, label) {
   const command = `node ${SCRIPTS}/merge-pr.js ${w.prNumber} --repo ${REPO} --verify-main ${merged.mergeSha} --timeout-min ${CI_RELAY_MAX_MIN}`
   const base = label.replace(/^merger:/, 'main:')
   let line = null
   for (let call = 1; call <= MAIN_VERIFY_CALLS; call++) {
-    const x = await relay(command, call === 1 ? base : `${base} c${call}`, ph.merge)
-    if (x.status === 'blocked') return { failed: true, what: `main check relay blocked: ${command}`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}, but the permission system refused ${command}${x.note ? ` (${x.note})` : ''}. Check the default branch by hand (revert once if it is red), then relaunch.` }
-    if (x.status === 'none') return { failed: true, what: 'main check relay returned nothing', question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; check the default branch by hand: ${command}` }
-    line = parseJsonLine(x.stdout)
-    if (!line || typeof line.outcome !== 'string') return { failed: true, what: `merge-pr.js --verify-main printed no JSON line: ${command}`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; check the default branch by hand. Output tail: ${tailOf(x.stdout, 300) || '(empty)'}` }
+    const callLabel = call === 1 ? base : `${base} c${call}`
+    let x = null
+    line = null
+    for (let attempt = 0; attempt < 2 && !line; attempt++) {
+      x = await relay(command, attempt ? `${callLabel} retry` : callLabel, ph.merge)
+      if (x.status === 'blocked') return { failed: true, what: `main check relay blocked: ${command}`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}, but the permission system refused ${command}${x.note ? ` (${x.note})` : ''}. Check the default branch by hand (revert once if it is red), then relaunch.`, cause: 'other' }
+      if (x.status === 'none') return { failed: true, what: 'main check relay returned nothing', question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; check the default branch by hand: ${command}`, cause: 'infra' }
+      const parsed = parseJsonLine(x.stdout)
+      if (parsed && typeof parsed.outcome === 'string') line = parsed
+      else if (!attempt) log(`${t.id}: merge-pr.js --verify-main printed no JSON line; running it once more`)
+    }
+    if (!line) return { failed: true, what: `merge-pr.js --verify-main printed no JSON line twice: ${command}`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; check the default branch by hand. Output tail: ${tailOf(x.stdout, 300) || '(empty)'}`, cause: 'infra' }
     if (line.outcome !== 'pending') break
     if (call < MAIN_VERIFY_CALLS) addTiming(t.id, 'mainCheckMs', line.mainCheckMs)
   }
-  if (line.outcome === 'pending') return { failed: true, what: `check on main still running after ${MAIN_VERIFY_CALLS} watch calls`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; watch its run on the default branch by hand (revert once if it is red), then relaunch.`, line }
+  if (line.outcome === 'pending') return { failed: true, what: `check on main still running after ${MAIN_VERIFY_CALLS} watch calls`, question: `PR #${w.prNumber} is merged at ${merged.mergeSha}; watch its run on the default branch by hand (revert once if it is red), then relaunch.`, line, cause: 'other' }
   return { line }
 }
 
@@ -2309,7 +2402,7 @@ async function reviewAndMerge(t, initialWorker, ph) {
       const m = await mergeStep(t, w, rr, ph, false)
       if (m.kind === 'merged' || m.kind === 'reverted') return { w, state: m.kind }
       if (m.kind === 'failed') {
-        escalate(t.id, m.what, m.question)
+        escalate(t.id, m.what, m.question, m.cause)
         return { w, state: 'parked' }
       }
       items = m.fixItems
@@ -2318,27 +2411,28 @@ async function reviewAndMerge(t, initialWorker, ph) {
       items = rr.fixItems
       notes = rr.notes
     } else if (rr.action === 'nocritic') {
-      escalate(t.id, 'critic agent returned nothing', 'Relaunch the wave; it re-runs only parked tasks.')
+      // Since 2.5.6 callCritic returns null only after a short usage limit on both models (a null answer retries or pauses).
+      escalate(t.id, 'critic agent returned nothing', 'Relaunch the wave; it re-runs only parked tasks.', 'other')
       return { w, state: 'parked' }
     } else if (rr.action === 'stop') {
-      escalate(t.id, 'critic STOP', rr.critic.stopSection || rr.critic.notes)
+      escalate(t.id, 'critic STOP', rr.critic.stopSection || rr.critic.notes, 'defect')
       return { w, state: 'parked' }
     } else {
-      escalate(t.id, rr.what, rr.question)
+      escalate(t.id, rr.what, rr.question, rr.cause)
       return { w, state: 'parked' }
     }
     if (round === FIX_ROUNDS) {
-      escalate(t.id, 'another fix round would be needed', items.map((i) => `${i.n}. ${i.what}`).join('; '))
+      escalate(t.id, 'another fix round would be needed', items.map((i) => `${i.n}. ${i.what}`).join('; '), 'defect')
       return { w, state: 'parked' }
     }
     let next = await callWorker(t, fixPrompt(t, w, { fixItems: items, notes }, round), { label: `worker:${t.id} fix${round}`, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
     if (next) next = await finishIfUnfinished(t, { ...next, prNumber: next.prNumber || w.prNumber, prUrl: next.prUrl || w.prUrl, branch: next.branch || w.branch, worktree: next.worktree || w.worktree }, ph, `fix${round}`)
     if (!next) {
-      escalate(t.id, 'worker agent returned nothing on a fix round', 'Relaunch the wave.')
+      escalate(t.id, 'worker agent returned nothing on a fix round', 'Relaunch the wave.', 'infra')
       return { w, state: 'parked' }
     }
     if (next.status === 'blocked') {
-      escalate(t.id, 'worker blocked on a fix round', next.questions.join('; '))
+      escalate(t.id, 'worker blocked on a fix round', next.questions.join('; '), 'other')
       return { w: next, state: 'parked' }
     }
     w = { ...next, prNumber: next.prNumber || w.prNumber, prUrl: next.prUrl || w.prUrl, branch: next.branch || w.branch, worktree: next.worktree || w.worktree }
@@ -2360,13 +2454,13 @@ async function runTask(t, ph) {
     worker = await callWorker(t, workerPrompt(t, impact), { label: `worker:${t.id}`, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
   }
   if (!worker) {
-    escalate(t.id, 'worker agent returned nothing', 'Relaunch the wave.')
+    escalate(t.id, 'worker agent returned nothing', 'Relaunch the wave.', 'infra')
     return r
   }
   worker = await finishIfUnfinished(t, worker, ph, t.resume ? 'resume' : 'build')
   r.pr = { number: worker.prNumber, url: worker.prUrl, branch: worker.branch, decisions: worker.decisions, questions: worker.questions, checkExitCode: worker.checkExitCode }
   if (worker.status === 'blocked' || !worker.prNumber) {
-    escalate(t.id, checkUnfinished(worker) ? `${LOCAL_CHECK_NAME} unfinished after ${FINISH_ROUNDS} finish rounds` : 'worker blocked (ambiguity)', worker.questions.join('; ') || 'no PR opened')
+    escalate(t.id, checkUnfinished(worker) ? `${LOCAL_CHECK_NAME} unfinished after ${FINISH_ROUNDS} finish rounds` : 'worker blocked (ambiguity)', worker.questions.join('; ') || 'no PR opened', 'other')
     return r
   }
   log(`${t.id}: PR #${worker.prNumber} opened on ${worker.branch}; local check exit ${worker.checkExitCode}`)
@@ -2387,22 +2481,22 @@ async function runTask(t, ph) {
   let again = await callWorker(t, fixPrompt(t, w, fix, 'reopen'), { label: `worker:${t.id} reopen`, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
   if (again) again = await finishIfUnfinished(t, { ...again, prNumber: again.prNumber || w.prNumber, prUrl: again.prUrl || w.prUrl, branch: again.branch || w.branch, worktree: again.worktree || w.worktree }, ph, 'reopen')
   if (!again || again.status === 'blocked') {
-    escalate(t.id, 'worker blocked after revert', again ? again.questions.join('; ') : 'no result')
+    escalate(t.id, 'worker blocked after revert', again ? again.questions.join('; ') : 'no result', again ? 'other' : 'infra')
     return r
   }
   const w2 = { ...again, prNumber: again.prNumber || w.prNumber, prUrl: again.prUrl || w.prUrl, branch: again.branch || w.branch, worktree: again.worktree || w.worktree }
   const rr2 = await reviewRound(t, w2, 'reopen', ph)
   if (rr2.action === 'escalate') {
-    escalate(t.id, rr2.what, rr2.question)
+    escalate(t.id, rr2.what, rr2.question, rr2.cause)
     return r
   }
   if (rr2.action !== 'merge') {
-    escalate(t.id, 'critic did not MERGE after reopen', rr2.critic ? rr2.critic.stopSection || rr2.critic.notes : 'no result')
+    escalate(t.id, 'critic did not MERGE after reopen', rr2.critic ? rr2.critic.stopSection || rr2.critic.notes : 'no result', rr2.action === 'nocritic' ? 'other' : 'defect')
     return r
   }
   const m2 = await mergeStep(t, w2, rr2, ph, true)
   if (m2.kind !== 'merged') {
-    escalate(t.id, 'second red main (or merge failure) after reopen', m2.kind === 'fix' ? m2.fixItems.map((i) => i.what).join('; ') : r.merge ? r.merge.details : m2.question)
+    escalate(t.id, 'second red main (or merge failure) after reopen', m2.kind === 'fix' ? m2.fixItems.map((i) => i.what).join('; ') : r.merge ? r.merge.details : m2.question, m2.kind === 'failed' ? m2.cause : 'defect')
     return r
   }
   r.merged = true
@@ -2434,8 +2528,9 @@ async function isolationCheck() {
 }
 async function preflightMerge() {
   const command = `node ${SCRIPTS}/merge-pr.js 0 --repo ${REPO} --dry-run`
-  const fail = (why, question) => {
-    escalate('preflight', `preflight failed: ${why}`, question || `Run ${command} by hand. The scripts live in ${SCRIPTS} (project.loopScripts; link the loop's scripts directory there). A block is Edan's permission settings, not something the loop retries another way. Or set project.merger to "agent" to use the v2 merger agent.`)
+  // cause: infra only when the relay returned nothing; a block, a missing script or a version mismatch is other.
+  const fail = (why, question, cause) => {
+    escalate('preflight', `preflight failed: ${why}`, question || `Run ${command} by hand. The scripts live in ${SCRIPTS} (project.loopScripts; link the loop's scripts directory there). A block is Edan's permission settings, not something the loop retries another way. Or set project.merger to "agent" to use the v2 merger agent.`, cause || 'other')
     return false
   }
   let rr = null
@@ -2444,7 +2539,7 @@ async function preflightMerge() {
   for (let attempt = 0; attempt < 2; attempt++) {
     rr = await relay(command, attempt ? 'preflight:merge retry' : 'preflight:merge', 'Preflight')
     if (rr.status === 'blocked') return fail(`the relay was blocked from running ${command}${rr.note ? ` (${rr.note})` : ''}`)
-    if (rr.status === 'none') return fail(`the relay returned nothing for ${command}`)
+    if (rr.status === 'none') return fail(`the relay returned nothing for ${command}`, null, 'infra')
     line = parseJsonLine(rr.stdout)
     if (line && typeof line.outcome === 'string') break
   }
@@ -2504,7 +2599,7 @@ if (!MERGER_AGENT) {
 }
 if (!pauseInfo && !preflightPassed) {
   log(`Wave ${WAVE} FAILED in preflight: ${escalations[escalations.length - 1].what}`)
-  return { project: NAME, wave: WAVE, gate: 'FAIL', models: MODELS, state: {}, tasks: {}, escalations, reality: null, decisions: [], timings: {}, loopVersion: LOOP_VERSION, isolation }
+  return { project: NAME, wave: WAVE, gate: 'FAIL', failCause: failCauseOf('FAIL'), models: MODELS, state: {}, tasks: {}, escalations, reality: null, decisions: [], timings: {}, loopVersion: LOOP_VERSION, isolation }
 }
 
 phase('Build')
@@ -2583,6 +2678,8 @@ async function checkOutsideDeps() {
     }
     if (bad.length) {
       depParked.set(t.id, {
+        // infra when the dep-state relay returned nothing or printed no report; a block or an unmerged dependency is other
+        cause: why && rr.status !== 'blocked' ? 'infra' : 'other',
         what: bad.map((d) => `dependency ${d} not merged on the default branch: ${verdict[d].reason}`).join('; '),
         question: why
           ? `The dependency check did not run, so ${t.id} was not started. Run ${command} by hand, or merge the dependency's PR onto the default branch; then relaunch the wave (a relaunch re-runs parked tasks).`
@@ -2604,7 +2701,7 @@ for (const t of TASKS) {
   const d = depParked.get(t.id)
   setTaskState(t.id, 'parked')
   results[t.id] = { task: t.id, title: t.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
-  escalate(t.id, d.what, d.question)
+  escalate(t.id, d.what, d.question, d.cause)
 }
 const running = new Map()
 const PH = { build: 'Build', review: 'Review', merge: 'Merge' }
@@ -2622,7 +2719,8 @@ while (true) {
     if (runDeps(t).some((d) => state[d] === 'parked')) {
       setTaskState(t.id, 'parked')
       results[t.id] = { task: t.id, title: t.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
-      escalate(t.id, `dependency ${runDeps(t).filter((d) => state[d] === 'parked').join(',')} parked`, 'Resolve the dependency first; relaunch re-runs parked tasks.')
+      const parkedDeps = runDeps(t).filter((d) => state[d] === 'parked')
+      escalate(t.id, `dependency ${parkedDeps.join(',')} parked`, 'Resolve the dependency first; relaunch re-runs parked tasks.', { from: parkedDeps })
       continue
     }
     if (!runDeps(t).every((d) => state[d] === 'merged')) continue
@@ -2642,7 +2740,7 @@ while (true) {
           return
         }
         setTaskState(t.id, 'parked')
-        escalate(t.id, 'task chain threw', 'See the workflow transcript.')
+        escalate(t.id, 'task chain threw', 'See the workflow transcript.', 'other')
       },
     )
     running.set(t.id, p)
@@ -2651,7 +2749,7 @@ while (true) {
   else if (pending.length) {
     for (const t of pending) {
       setTaskState(t.id, 'parked')
-      escalate(t.id, 'unschedulable', 'dependency never merged')
+      escalate(t.id, 'unschedulable', 'dependency never merged', { from: runDeps(t).filter((d) => state[d] !== 'merged') })
     }
     break
   }
@@ -2668,7 +2766,7 @@ if (TAIL) {
   } else if (depParked.has(TAIL.id)) {
     results[TAIL.id] = { task: TAIL.id, title: TAIL.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
     setTaskState(TAIL.id, 'parked')
-    escalate(TAIL.id, depParked.get(TAIL.id).what, depParked.get(TAIL.id).question)
+    escalate(TAIL.id, depParked.get(TAIL.id).what, depParked.get(TAIL.id).question, depParked.get(TAIL.id).cause)
   } else if (TASKS.every((t) => state[t.id] === 'merged')) {
     try {
       setTaskState(TAIL.id, 'running')
@@ -2682,7 +2780,7 @@ if (TAIL) {
   } else {
     results[TAIL.id] = { task: TAIL.id, title: TAIL.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
     setTaskState(TAIL.id, 'parked')
-    escalate(TAIL.id, 'tail not run', `parallel tasks not all merged: ${parallelOutcome}`)
+    escalate(TAIL.id, 'tail not run', `parallel tasks not all merged: ${parallelOutcome}`, { from: TASKS.filter((t) => state[t.id] !== 'merged').map((t) => t.id) })
   }
 }
 
@@ -2706,7 +2804,7 @@ function settlePause() {
     setTaskState(id, 'paused')
     results[id] = { task: id, title: titles[id], pr: (results[id] && results[id].pr) || null, rounds: [], merge: null, reopened: false, merged: false }
   }
-  escalate('wave', `wave paused: usage limit, resets ${pauseInfo.resetText || 'unknown'}`, `Wait for the limit to reset, then relaunch the wave with the paused tasks (${plan.paused.join(', ') || 'none'}), as for parked tasks. Tasks already merged are not re-run.`)
+  escalate('wave', `wave paused: usage limit, resets ${pauseInfo.resetText || 'unknown'}`, `Wait for the limit to reset, then relaunch the wave with the paused tasks (${plan.paused.join(', ') || 'none'}), as for parked tasks. Tasks already merged are not re-run.`, 'other')
   return plan.paused
 }
 const pausedTasks = pauseInfo ? settlePause() : []
@@ -2786,6 +2884,7 @@ if (INTEGRATION_GATE !== 'off' && !pauseInfo) {
         'integration',
         `integration: ${f.what} (${f.where})`,
         `The integration review found a ${f.severity} ${f.area} problem across the wave's merged PRs. It is cleared by a follow-up task that fixes it, or accepted by relaunching the wave with project.integrationGate lowered (to "medium" or "off"): a relaunch passes no task for this finding, so there is nothing for it to re-run.`,
+        'defect',
       )
     }
   }
@@ -2822,7 +2921,7 @@ if (REALITY_CHECK && !pauseInfo) {
   const blocking = res.ok ? res.blocking : []
   if (!res.ok || blocking.length) {
     const what = res.ok ? `reality_gap: ${blocking.map((g) => g.id).join(', ')}` : `reality_gap: ${res.error}`
-    escalate('reality', what, res.ok ? blocking.map((g) => `${g.id}: ${g.what}`).join('; ') : 'Fix the reality command or its environment, then relaunch.')
+    escalate('reality', what, res.ok ? blocking.map((g) => `${g.id}: ${g.what}`).join('; ') : 'Fix the reality command or its environment, then relaunch.', res.ok ? 'defect' : 'other')
     gate = false
     log(`Wave ${WAVE} reality gate: FAIL`)
   } else {
@@ -2853,10 +2952,15 @@ for (const r of Object.values(results)) {
     for (const f of rd.findings || []) findings.push({ task: r.task, round: rd.round, ...f })
   }
 }
+const gateWord = pauseInfo ? 'PAUSED' : gate ? 'PASS' : 'FAIL'
+const failCause = failCauseOf(gateWord)
+if (failCause) log(`Wave ${WAVE} FAIL cause: ${failCause} (${escalations.map((e) => `${e.task} ${e.cause}`).join(', ') || 'no escalation'})`)
 return {
   project: NAME,
   wave: WAVE,
-  gate: pauseInfo ? 'PAUSED' : gate ? 'PASS' : 'FAIL',
+  gate: gateWord,
+  // v2.5.6: the worst escalation cause of a FAIL (infra, other or defect; see escalate), null otherwise.
+  failCause,
   models,
   state,
   tasks: results,
