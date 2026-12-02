@@ -56,7 +56,8 @@ from datetime import datetime, timezone
 VERSION = 3
 # $ per million tokens: base input, 5-minute cache write, 1-hour cache write, cache read, output.
 # Source: platform.claude.com/docs/en/about-claude/pricing, read 2026-12-01; Opus 4.8 (legacy: the 'opus' alias picked it
-# for the critic fallback in stalker wave 1) from platform.claude.com/docs/en/models/opus-4-8/overview, read 2026-12-02.
+# for the critic fallback in a project's wave 1, loop 2.5.1, Dec 2026) from
+# platform.claude.com/docs/en/models/opus-4-8/overview, read 2026-12-02.
 # Haiku 5.5 has a second tier for prompts over 100,000 tokens. A model not in the table gets cost null. PRICES_AS_OF is
 # in every run's signature, so a change to the table re-extracts the records on the next call.
 PRICES_AS_OF = '2026-12-02'

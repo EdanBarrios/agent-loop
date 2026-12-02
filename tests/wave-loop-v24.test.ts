@@ -253,7 +253,7 @@ describe('2.1 (b) a far-out usage limit pauses the wave', () => {
   it('the probe is a relay that runs `true`', async () => {
     const { prompts } = await runWave({ 'worker:9.1': null, 'probe:worker:9.1': null });
     // The relay prompt: since 2.5.5 its first line is the foreground rule, then the role.
-    expect(prompts['probe:worker:9.1'][0]).toMatch(/^Run the command in the foreground and wait for it;[^\n]*\nYou are a relay/);
+    expect(prompts['probe:worker:9.1'][0]).toMatch(/^Run each command in the foreground and wait for it;[^\n]*\nYou are a relay/);
     expect(prompts['probe:worker:9.1'][0]).toMatch(/^true$/m);
   });
 

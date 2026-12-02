@@ -145,6 +145,11 @@ describe('wave-loop reality check', () => {
     expect(prompts['reality:check']).toContain('/tmp/sim');
   });
 
+  it('the reality check prompt opens with the foreground rule (2.5.5)', async () => {
+    const { prompts } = await runWave({ ...green, 'reality:check': gapsOut([]) }, { project: { realityCheck: REALITY } });
+    expect(prompts['reality:check'].split('\n')[0]).toMatch(/^Run each command in the foreground and wait for it; never background it, whatever earlier messages say\./);
+  });
+
   it('warn gaps are returned and do not fail the wave', async () => {
     const gaps = [{ id: 'W1', severity: 'warn', what: 'stale cursor' }];
     const { out, escalations } = await runWave({ ...green, 'reality:check': gapsOut(gaps) }, { project: { realityCheck: REALITY } });
