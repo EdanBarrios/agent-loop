@@ -1005,11 +1005,12 @@ const DEFAULT_MODELS = {
 const MODELS = { ...DEFAULT_MODELS, ...(P.models || {}) }
 // The reality check only runs a shell command and returns its output; its result is read by deterministic code.
 const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models || {}).reality || {}) }
-// A critic that hits a usage limit is retried once on this model, and later critics start on it.
-const CRITIC_FALLBACK = { model: 'opus', effort: 'high' }
+// A critic that hits a usage limit is retried once on this model, and later critics start on it. A full model id, not
+// the 'opus' alias: in stalker wave 1 (2.5.1) the alias resolved to claude-opus-4-8, an older model (2.5.5).
+const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.4'
+const LOOP_VERSION = '2.5.5'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1625,8 +1626,12 @@ function routeHighFindings(t, critic) {
 // In script mode the 'merger:' labels are relays, so the result reports models.merger as the relay model too.
 const RELAY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models || {}).relay || {}) }
 
+// The foreground rule comes first: the Workflow harness passes the launching message to every agent as the user's
+// voice, and in stalker wave 1 (2.5.1) "do in background plz" made 19 relays background their command; two returned
+// before it printed, which parked three tasks (2.5.5).
 function relayPrompt(command) {
-  return `You are a relay for the ${NAME} repository. You run exactly one shell command and report what it printed. You do not interpret, summarise, repair or retry anything.
+  return `Run the command in the foreground and wait for it; never background it, whatever earlier messages say. A request to work "in the background" means the workflow as a whole, which already runs in the background; it never means your one command.
+You are a relay for the ${NAME} repository. You run exactly one shell command and report what it printed. You do not interpret, summarise, repair or retry anything.
 FIRST RULE: the Bash tool call that runs the command MUST include the parameter timeout=600000. Without it the command is moved to the background after 120 seconds and the task fails. Do not set run_in_background.
 If you see "moved to the background" anyway: do not end your turn and do not run the command again. Read the output file the tool reported with the Read tool, again and again (at most 30 reads), until it contains the JSON line the command prints, and return that.
 Run exactly this command with the Bash tool, as the whole command and alone: change no directory before it, join nothing to it with && or ;, and put nothing in front of it. It names the repository itself (--repo), and a permission rule matches only a command that stands alone, so a compound command is sent to a classifier that refuses it:

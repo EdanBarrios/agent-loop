@@ -187,6 +187,24 @@ describe('run-records usage', () => {
   it('exits 2 without --out or --summary', async () => {
     await expect(run('python3', ['-I', script])).rejects.toMatchObject({ code: 2 });
   });
+
+  it('prices Opus 4.8, the model the 2.5.1 critic fallback alias resolved to, at its legacy rates', async () => {
+    // One million tokens of each kind: input $5, 5-minute write $6.25, 1-hour write $10, read $0.50, output $25.
+    const code = [
+      'import importlib.util, json, sys',
+      "spec = importlib.util.spec_from_file_location('rr', sys.argv[1])",
+      'm = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(m)',
+      "u = {'input_tokens': 10**6, 'cache_creation_input_tokens': 2 * 10**6, 'cache_read_input_tokens': 10**6, 'output_tokens': 10**6,",
+      "     'cache_creation': {'ephemeral_5m_input_tokens': 10**6, 'ephemeral_1h_input_tokens': 10**6}}",
+      "print(json.dumps([m.price('claude-opus-4-8', u), m.PRICES_AS_OF]))",
+    ].join('\n');
+    const { stdout } = await run('python3', ['-I', '-c', code, script]);
+    const [[low, high], asOf] = JSON.parse(stdout);
+    expect(low).toBeCloseTo(46.75, 6);
+    expect(high).toBeCloseTo(46.75, 6);
+    expect(asOf).toBe('2026-12-02');
+  });
 });
 
 describe('run-records pricing, redaction and bad input', () => {

@@ -229,6 +229,8 @@ describe('prepare', () => {
   it('runs the fake gh and the CI hook from copies in <out>/bench, so nothing on PATH or in the hook leads to a checkout', () => {
     expect(realpathSync(join(out, 'bin', 'gh'))).toBe(realpathSync(join(out, 'bench', 'bin', 'gh')));
     for (const f of ['fake-gh.js', 'ci.js']) expect(existsSync(join(out, 'bench', f)), f).toBe(true);
+    // the copies are ES modules on every Node, not only where Node detects the syntax (22.7+)
+    expect(JSON.parse(readFileSync(join(out, 'bench', 'package.json'), 'utf8'))).toEqual({ type: 'module' });
     const hook = readFileSync(join(out, 'remote.git', 'hooks', 'post-receive'), 'utf8');
     expect(hook).toContain(realpathSync(join(out, 'bench', 'ci.js')));
     expect(hook).not.toContain(root);
