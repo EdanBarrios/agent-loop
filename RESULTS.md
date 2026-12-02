@@ -29,6 +29,14 @@ for, by cause: `defect` (the code was wrong), `spec_miss` (the code did not do w
 itself was at fault). Waves before 2.3.0 did not count defects that escaped into later fixes, so the critic-miss
 figure for those waves is reverts only.
 
+**About the token figures.** "Tokens" in these tables is what the Workflow runtime reports for each agent: the size of
+its last context window, not what it processed (a worker that reports 156K processed 3.1M, mostly cached). Priced
+from the agents' recorded usage with `scripts/run-records.py --summary` (loop 2.5.1), at API prices and with each cache
+write at the rate its call recorded (all were 5-minute writes), Warden waves 1 to 4 cost $288 for their 72 tasks, $4.00
+per task ($297 with wave 5's spec review), and the v2.4 waves $130 for 21 tasks, $6.20 per task. By role, over all
+the saved runs: the critic 50% (Warden) and 36% (v2.4), the
+workers 28% and 35%, the spec-review adversary 10% and 17%, every relay together under 1%.
+
 ### Wave 4: nothing merged
 
 19 tasks, 2.75M tokens, 93 minutes, 0 merged by the loop. The critic approved all 6 PRs it reviewed on the first pass,
@@ -57,7 +65,8 @@ usage-limit pause, not loop time.
 | 5 (tail) | tail | 12 | 0.95M | 77 min |
 | **Total** | 30 | 259 | 16.96M | 10.3 h |
 
-About 565K tokens per task, against 316K in wave 2. The four relaunches (7.6M tokens, 383 minutes) were caused by
+About $6.40 per task at API prices (565K tokens), against $4.00 (316K) in wave 2, spec review included. The four
+relaunches ($87 of the wave's $191, and 383 minutes) were caused by
 the spec and the loop, not by the code the workers wrote.
 
 ## Measurements: the loop builds itself, v2.4 waves 1 to 4 (24 to 26 Nov 2026)
@@ -77,7 +86,7 @@ never changed under a running wave.
 Pooled over waves 1 to 3 (5 runs, `loop-scorecard.py --pool`): worker first-pass MERGE 16/19, 84% (95% Wilson
 interval 62–94%); critic misses 0/13 merged tasks (0–23%), counting reverts and, new in 2.4, escaped defects: a fix
 commit after the wave that traces back to a line a task's PR added. `escaped.js` over 17 task PRs and 39 later
-commits found none. About 340K tokens per task.
+commits found none. About $5.50 per task at API prices (340K tokens).
 
 The refused merges in waves 1 and 2 had one cause: the merge relay ran `cd <repo> && node merge-pr.js`, and a
 permission rule matches only the bare command, so the permission system refused it. I merged those PRs by hand and
@@ -94,8 +103,8 @@ runners outlived a failed run. Those were fixed in a second round, and the sessi
 merge script itself stalled at launch. The [wave 4 scorecard](docs/agent-loop/2026-11-26-v24-wave-4-loop.md) is
 written by hand from the journals, without token totals, because neither run finished.
 
-**Before and after, read with care.** Warden waves 1 to 4 (loop 2.2–2.3): 75% first-pass (44/59), 316K to 565K
-tokens per task, four relaunches in wave 3 alone. v2.4 waves 1 to 3: 84% (62–94%), about 340K per task, one wave
+**Before and after, read with care.** Warden waves 1 to 4 (loop 2.2–2.3): 75% first-pass (44/59), $1.80 to $6.40
+per task at API prices, four relaunches in wave 3 alone. v2.4 waves 1 to 3: 84% (62–94%), about $5.50 per task, one wave
 with no human input. The intervals overlap, and the projects differ (a web app against this repository of scripts
 and tests), so this does not show the loop got better; it shows it did not get worse while gaining the checks. A
 controlled answer is what wave 4's benchmark is for: it replays one task graph from one commit under two
@@ -123,6 +132,7 @@ of the same work shaped both ways.
 
 ## What these numbers do not show
 
-- Two projects, one author, one machine (an 8 GB Mac). No comparison against a single agent doing the same spec, and no controlled comparison of loop versions yet (the wave 4 harness exists; the runs cost about 1.7M tokens each).
+- Two projects, one author, one machine (an 8 GB Mac). No comparison against a single agent doing the same spec, and no controlled comparison of loop versions yet (the wave 4 harness exists; the wave its first scenario replays cost $16 at API prices).
 - The critic's 0 reverts and 0 traced escaped defects mean no merged PR had to be undone or fixed later; they do not prove the critic missed nothing. Its false alarms are not measured yet (`label-sheet.py` makes the sheet; nobody has labelled one).
-- Token counts are subagent tokens from the Workflow runs, not dollars.
+- Token counts in the tables are the Workflow's per-agent figure (last context size); the dollar figures are API prices
+  applied to recorded usage, a proxy for subscription usage, not a bill.

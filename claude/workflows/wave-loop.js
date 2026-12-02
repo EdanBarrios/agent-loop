@@ -999,7 +999,7 @@ function pausePlan({ tasks, state, failedOnLimit }) {
 // Full model ids, so the scorecard baseline cannot drift (verified on the Workflow runtime 2026-11-01).
 const DEFAULT_MODELS = {
   worker: { model: 'claude-sonnet-5-5', effort: 'high' },
-  critic: { model: 'claude-fable-5-1', effort: 'high' },
+  critic: { model: 'claude-fable-5-2', effort: 'high' },
   merger: { model: 'claude-sonnet-5-5', effort: 'low' },
 }
 const MODELS = { ...DEFAULT_MODELS, ...(P.models || {}) }
@@ -1009,7 +1009,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'opus', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.0'
+const LOOP_VERSION = '2.5.1'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec

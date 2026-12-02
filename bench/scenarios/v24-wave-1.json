@@ -23,7 +23,7 @@
     "syncPolicy": "conflict",
     "models": {
       "worker": { "model": "claude-sonnet-5-5", "effort": "high" },
-      "critic": { "model": "claude-fable-5-1", "effort": "high" },
+      "critic": { "model": "claude-fable-5-2", "effort": "high" },
       "merger": { "model": "claude-sonnet-5-5", "effort": "low" }
     }
   }

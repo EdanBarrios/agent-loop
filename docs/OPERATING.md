@@ -85,7 +85,9 @@ estimate, basis }` to the args and prints `wave-args: estimated <n>M tokens for 
 stderr: the median tokens per task of the newest three usable scorecards times the wave's task count, tail included.
 A wave cannot spend tokens it is certain to waste, so compare the estimate with what is left of the usage window
 before you start; a wave that will hit the limit is better started after the reset. Without the flag, or with no
-usable scorecard, `budget` is `null` and nothing is printed.
+usable scorecard, `budget` is `null` and nothing is printed. The scorecards' tokens are the Workflow's per-agent figure
+(each agent's last context size), so read the estimate as relative between waves, and the priced cost from
+`run-records.py --summary` (below) as the measure of what a wave spends.
 
 By hand: read `.claude/loop.local.json` in the repo and pass it whole as `args.project`:
 
@@ -312,10 +314,38 @@ items labelled real and of MERGEs labelled correct, each with its Wilson interva
 scorecard counts the items failed per checklist number. A round whose critic returned no checklist is recorded with
 `checklistEmpty: true` and a `note:` line in the log.
 
+### Keeping run records: scripts/run-records.py (2.5.1)
+
+Claude Code keeps what a run did (the Workflow journal, every agent's transcript, the run file) under
+`~/.claude/projects/` and deletes it after `cleanupPeriodDays`, 30 days by default. After every wave, and after a run
+that was cut short, copy the records out:
+
+```
+python3 -I ~/dev/agent-loop/scripts/run-records.py --out <records dir>
+python3 -I ~/dev/agent-loop/scripts/run-records.py --summary <records dir>/<project>/<run id>...
+```
+
+The first form writes each loop run to `<records dir>/<project>/<run id>/`: `run.json` (the run file without the
+workflow source), `journal.jsonl`, `agents.jsonl` (per agent: role, task, round, models, times, API calls, tokens by kind,
+peak context, priced cost, tool calls, tool errors, permission decisions, last text), `timeline.jsonl` (one line per tool
+call: time, tool, command or path, milliseconds, error) and `manifest.json` (sources, gate, loop version, and the human
+messages sent in the session while the run was going). The session's human messages and Workflow launches go to
+`<records dir>/_sessions/`. No prompts, tool output or file contents are kept, but `run.json` keeps the run's args and result (task
+text, the critic's evidence quotes), and secret-shaped strings are redacted. A run whose sources have not changed since
+its last extraction by the same extractor version and price table is skipped, so running it again is cheap; a record
+is never replaced by one built from fewer agent files (`--force` does both). Keep the records directory
+out of public repositories: commands and agent texts name local paths and project details.
+
+The second form prints tokens and API-equivalent cost per role, each cache write at the rate its API call recorded
+(5-minute or 1-hour; a call that recorded no split is shown as a range). Use it, not the run file's tokens, to compare runs: a
+Workflow agent's `tokens` is the size of its last API call's context, not what it processed, so it under-counts long
+agents (workers) many times over and over-weights short relays. It also works on a run that never finished, which has no
+run file for `loop-scorecard.py` to read.
+
 ## Rules the session keeps
 
-- Roles: worker Sonnet/high, critic Fable/high, merger Sonnet/low. Change one role one notch at a
-  time, one role per wave, and only after a scorecard shows why. `project.models` overrides.
+- Roles: worker Sonnet/high, critic Fable 5.2/high (Fable 5.1 before 2.5.1), merger Sonnet/low. Change one role one
+  notch at a time, one role per wave, and only after a scorecard shows why. `project.models` overrides.
 - Up to `project.maxChains` tasks are in flight at once (default 6). Memory is bounded separately: the
   install and check commands run through `.claude/slot.sh`, a machine-wide counting semaphore with
   `project.maxBuilders` slots (default 2 on an 8 GB machine; one check peaks near 1.7 GB). Every
