@@ -1009,7 +1009,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'opus', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.3'
+const LOOP_VERSION = '2.5.4'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec

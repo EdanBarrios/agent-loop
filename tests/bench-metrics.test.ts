@@ -155,6 +155,17 @@ describe('compare', () => {
     expect(compareRecords(A).comparisons).toEqual([]);
   });
 
+  it('counts per config the records whose leak check ran and those where it found something', () => {
+    const checked = [
+      { ...A[0], leakCheck: null },
+      { ...A[1], leakCheck: { files: 4, canary: [], paths: [] } },
+      { ...A[2], leakCheck: { files: 4, canary: ['wf/agent-1.jsonl'], paths: [] } },
+      { ...B[0], leakCheck: { files: 2, canary: null, paths: ['wf/agent-2.jsonl'] } },
+    ];
+    expect(compareRecords(checked).groups.map((g: any) => g.leakCheck)).toEqual([{ checked: 2, withHits: 1 }, { checked: 1, withHits: 1 }]);
+    expect(compareRecords(A).groups[0].leakCheck).toEqual({ checked: 0, withHits: 0 });
+  });
+
   it('is what `bench.js compare` prints, one JSON line', () => {
     const dir = tmp('cmp');
     const files = [...A, ...B].map((r, i) => {

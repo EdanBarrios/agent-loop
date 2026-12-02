@@ -5,12 +5,13 @@
 //   node scripts/bench.js prepare <scenario> --loop <loop checkout> --out <dir> [--config <overrides.json>] [--source <repo>] [--ci-jobs <n>]
 //   node scripts/bench.js doctor <dir>
 //   node scripts/bench.js sample <dir> [--every-s 30]
-//   node scripts/bench.js collect <dir> <run output.json>...
+//   node scripts/bench.js collect <dir> <run output.json>... [--transcripts <dir>]
 //   node scripts/bench.js compare <record.json>...
 //
 // prepare prints the allow rules H7 needs and the environment for the session; it never writes a settings file. doctor
 // exits 1 unless the shell is the one the environment describes. sample appends { t, load1 } to $BENCH_STATE/load.jsonl
-// until <dir>/state/sample.pid is removed (start it in the background after prepare). collect prints one record; compare
+// until <dir>/state/sample.pid is removed (start it in the background after prepare). collect prints one record, with a
+// leak check of the subagent transcripts given by --transcripts (leakCheck is null without it); compare
 // groups records by config and prints means with 95% intervals and the differences between configs.
 // Every command prints one JSON line on stdout. Exit 0: done. Exit 1: refused or failed (the line has `error` or `problems`).
 // Exit 2: usage.
@@ -26,7 +27,7 @@ const USAGE = [
   'usage: bench.js prepare <scenario> --loop <loop checkout> --out <dir> [--config <overrides.json>] [--source <repo>] [--ci-jobs <n>]',
   '       bench.js doctor <dir>',
   '       bench.js sample <dir> [--every-s 30]',
-  '       bench.js collect <dir> <run output.json>...',
+  '       bench.js collect <dir> <run output.json>... [--transcripts <dir>]',
   '       bench.js compare <record.json>...',
 ].join('\n');
 
@@ -102,9 +103,9 @@ export async function main(argv, io = {}) {
       return 0;
     }
     if (cmd === 'collect') {
-      const { pos } = parse(rest, []);
+      const { pos, flags } = parse(rest, ['--transcripts']);
       if (pos.length < 2) throw Object.assign(new Error('collect needs <dir> and at least one run output file'), { usage: true });
-      print(collect(pos[0], pos.slice(1).map((f) => resolve(f))));
+      print(collect(pos[0], pos.slice(1).map((f) => resolve(f)), { transcripts: flags.transcripts }));
       return 0;
     }
     if (cmd === 'compare') {

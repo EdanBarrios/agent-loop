@@ -370,11 +370,11 @@ describe('the integration review', () => {
 // The version
 // ---------------------------------------------------------------------------------------------------------------------
 describe('LOOP_VERSION', () => {
-  it('is 2.5.3 in package.json, wave-loop, chain-loop and the wave result', async () => {
-    expect(VERSION).toBe('2.5.3');
-    expect(waveSource).toContain("const LOOP_VERSION = '2.5.3'");
-    expect(readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.3'");
+  it('is 2.5.4 in package.json, wave-loop, chain-loop and the wave result', async () => {
+    expect(VERSION).toBe('2.5.4');
+    expect(waveSource).toContain("const LOOP_VERSION = '2.5.4'");
+    expect(readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.4'");
     const { out } = await runWave('/tmp/sim', [task('9.1')], chainFor('9.1', 7, 'm1'), { integrationGate: 'off' });
-    expect(out.loopVersion).toBe('2.5.3');
+    expect(out.loopVersion).toBe('2.5.4');
   });
 });

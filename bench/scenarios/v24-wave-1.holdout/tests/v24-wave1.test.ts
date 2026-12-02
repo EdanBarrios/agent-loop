@@ -1,3 +1,4 @@
+// bench-canary-v24-wave-1-558e4e0a89e1c28b706684ea9a792bbb: a string only the held-out files hold (docs/BENCHMARK.md, "contamination").
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

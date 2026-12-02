@@ -4,14 +4,17 @@
 // bench/scenarios/<name>.json. `source` is "loop" (the loop checkout given to prepare holds baseSha) or
 // "seed:<dir>" (a directory next to the scenario file that is committed, with a fixed identity and date, into a
 // throwaway repository whose commit is baseSha). The holdout files are kept in <name>.holdout/ (or `holdoutDir`) under
-// their repository paths; they never enter the clone the agents work in.
+// their repository paths; they never enter the run directory the agents work in. An optional `canary` is a string that
+// every holdout file must contain and no other file should: collect --transcripts looks for it.
 //
 // prepare makes, under <out>: remote.git (a bare remote holding only the history up to baseSha, pushed from the source
 // with `git push <sha>:refs/heads/main`, never `git clone --bare`, so no later commit, tag or refs/pull object comes
-// along), clone (a working clone of that remote, with the loop linked by install.sh and a loop.local.json), holdout
-// (the held-out tests), state (ci.json for bench/ci.js, runs, prs, load.jsonl), bin/gh (the fake gh), worktrees, and
-// bench.json (what doctor, sample and collect read). It prints the allow rules H7 needs and the environment of the
-// session, and writes no settings file (invariant 6).
+// along), loop (a copy of the loop's install.sh, package.json, templates, claude and scripts, without test files, the
+// bench, the docs or git history), clone (a working clone of that remote, with that copy linked by its install.sh and a
+// loop.local.json), state (ci.json for bench/ci.js, runs, prs, load.jsonl), bin/gh (the fake gh), worktrees, and
+// bench.json (what doctor, sample and collect read: the holdout files' location and sha-256, not their text). It prints
+// the allow rules H7 needs and the environment of the session, and writes no settings file (invariant 6). Nothing here
+// stops an agent from reading a file by its absolute path: see BENCHMARK.md, "What it cannot tell you: contamination".
 // Reads or writes: writes-files.
 import { spawnSync } from 'node:child_process';
 import {
@@ -20,7 +23,7 @@ import {
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { loadavg as osLoadavg, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installHook } from './ci.js';
 import { buildRecord, parseHoldoutOutput, summarizeLoad } from './metrics.js';
@@ -33,6 +36,8 @@ export const BENCH_GITHUB = 'bench.invalid/bench';
 const PER_RUN_PATHS = ['repo', 'worktrees', 'github'];
 /** The scripts a relay runs (H1, H2, H3); a rule is printed for each one the loop checkout has. */
 const RELAY_SCRIPTS = ['merge-pr.js', 'wait-ci.js', 'ci-only.js', 'impact.js', 'test-edits.js', 'dep-state.js', 'isolation.js'];
+/** What prepare copies from the loop checkout: what install.sh links and what the linked scripts import. */
+const LOOP_PARTS = ['install.sh', 'package.json', 'templates', 'claude', 'scripts'];
 const SEED_IDENTITY = { name: 'Bench Seed', email: 'seed@example.invalid', date: '2026-01-01T00:00:00Z' };
 const STEP_TIMEOUT_MS = 20 * 60 * 1000;
 
@@ -158,6 +163,41 @@ function loopInfo(loop) {
   return { commit, version };
 }
 
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+
+/** Whether `child` is `parent` or inside it (both resolved, symlinks followed where they exist). */
+function isInside(child, parent) {
+  const real = (p) => {
+    let head = resolve(p);
+    const tail = [];
+    while (!existsSync(head) && dirname(head) !== head) {
+      tail.unshift(basename(head));
+      head = dirname(head);
+    }
+    return join(realpathSync(head), ...tail);
+  };
+  const rel = relative(real(parent), real(child));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Copies the parts of a loop checkout that a project links (LOOP_PARTS) to `dest`: no test file, no node_modules, no
+ * link back into the checkout (links are copied as the files they point to). The bench, the docs, the tests and the git
+ * history stay behind, so the clone's .claude links lead to nothing the scenario holds out.
+ */
+export function copyLoop(loop, dest) {
+  mkdirSync(dest, { recursive: true });
+  for (const part of LOOP_PARTS) {
+    const src = join(loop, part);
+    if (!existsSync(src)) continue;
+    cpSync(src, join(dest, part), {
+      recursive: true,
+      dereference: true,
+      filter: (s) => basename(s) !== 'node_modules' && !/\.test\.[cm]?[jt]sx?$/.test(s),
+    });
+  }
+}
+
 // ---- prepare ----
 
 /**
@@ -167,12 +207,19 @@ function loopInfo(loop) {
  *   source overrides the scenario's source (a repository holding baseSha); config is a path to a JSON file or an object.
  */
 export function prepare(ref, opts) {
-  const { scenario: sc, holdoutDir } = loadScenario(ref);
+  const { scenario: sc, file: scenarioFile, holdoutDir } = loadScenario(ref);
   const loop = resolve(opts.loop ?? '');
   if (!opts.loop || !existsSync(join(loop, 'install.sh'))) throw new Error(`bench: --loop must be a loop checkout (no install.sh in ${loop})`);
   if (!opts.out) throw new Error('bench: --out <dir> is required');
   const out = resolve(opts.out);
   if (existsSync(out) && (!statSync(out).isDirectory() || readdirSync(out).length > 0)) throw new Error(`bench: --out ${out} exists and is not an empty directory`);
+  // Agents work under <out>: inside a checkout, `ls ..` and that checkout's git history would hold the answers.
+  for (const [what, dir] of [['the loop checkout', loop], ['the bench checkout', BENCH_ROOT], ['the scenario directory', dirname(scenarioFile)]]) {
+    if (isInside(out, dir)) throw new Error(`bench: --out ${out} is inside ${what} (${dir}); put the run directory outside it`);
+  }
+  if (sc.canary !== undefined && (typeof sc.canary !== 'string' || sc.canary.trim().length < 16)) {
+    throw new Error(`bench: scenario ${scenarioFile} has a "canary" that is not a string of at least 16 characters`);
+  }
   const ciJobs = Number.isInteger(opts.ciJobs) && opts.ciJobs >= 1 ? opts.ciJobs : 2;
   let overrides = opts.config ?? {};
   if (typeof overrides === 'string') {
@@ -193,8 +240,14 @@ export function prepare(ref, opts) {
   const loopId = loopInfo(loop);
   const key = configKey({ project: full, loopCommit: loopId.commit, loopVersion: loopId.version, scenario: sc.name, ciJobs });
   const holdoutPaths = sc.holdout.map(safeRel);
+  const holdoutHashes = {};
   for (const p of holdoutPaths) {
     if (!existsSync(join(holdoutDir, p))) throw new Error(`bench: the holdout copy ${join(holdoutDir, p)} is missing`);
+    const bytes = readFileSync(join(holdoutDir, p));
+    if (sc.canary !== undefined && !bytes.toString('utf8').includes(sc.canary)) {
+      throw new Error(`bench: holdout file ${join(holdoutDir, p)} does not contain the scenario's canary`);
+    }
+    holdoutHashes[p] = sha256(bytes);
   }
 
   mkdirSync(out, { recursive: true });
@@ -216,18 +269,19 @@ export function prepare(ref, opts) {
   // 2. the working clone, whose origin is the bare remote
   git(out, ['clone', '-q', remote, clone]);
   if (git(clone, ['rev-parse', 'HEAD']) !== sc.baseSha) throw new Error(`bench: the clone is not at baseSha ${sc.baseSha}`);
-  // 3. the holdout tests live outside the clone
+  // 3. the holdout tests stay where the scenario keeps them, outside <out>: collect copies them after checking their hash
   for (const p of holdoutPaths) {
     const inBase = spawnSync('git', ['cat-file', '-e', `${sc.baseSha}:${p.split(sep).join('/')}`], { cwd: clone, env: cleanEnv() }).status === 0;
     if (inBase) throw new Error(`bench: holdout file ${p} exists at baseSha; the agents would see it`);
-    mkdirSync(dirname(join(out, 'holdout', p)), { recursive: true });
-    cpSync(join(holdoutDir, p), join(out, 'holdout', p));
   }
-  // 4. loop.local.json, then the loop links (install.sh also writes the gh rule from the github field)
+  // 4. a copy of the loop without its tests, bench, docs or history; loop.local.json; then the links to that copy
+  // (install.sh also writes the gh rule from the github field)
+  const loopCopy = join(out, 'loop');
+  copyLoop(loop, loopCopy);
   mkdirSync(join(clone, '.claude'), { recursive: true });
   writeFileSync(join(clone, '.claude', 'loop.local.json'), JSON.stringify(full, null, 2) + '\n');
   mkdirSync(worktrees, { recursive: true });
-  const inst = spawnSync('bash', [join(loop, 'install.sh'), clone], { encoding: 'utf8', env: cleanEnv() });
+  const inst = spawnSync('bash', [join(loopCopy, 'install.sh'), clone], { encoding: 'utf8', env: cleanEnv() });
   if (inst.status !== 0) throw new Error(`bench: install.sh failed: ${(inst.stderr || inst.stdout).trim()}`);
   // 5. the local CI, the fake gh and the metadata
   mkdirSync(state, { recursive: true });
@@ -236,7 +290,10 @@ export function prepare(ref, opts) {
   mkdirSync(join(out, 'bin'), { recursive: true });
   symlinkSync(join(BENCH_ROOT, 'bench', 'bin', 'gh'), join(out, 'bin', 'gh'));
   const holdout = { paths: holdoutPaths, total: sc.holdoutTotal ?? null, command: sc.holdoutCommand ?? null };
-  const meta = { out, scenario: sc.name, wave: sc.wave, baseSha: sc.baseSha, configKey: key, ciJobs, loop: { path: loop, ...loopId }, project: full, holdout, holdoutTotal: sc.holdoutTotal ?? null };
+  const meta = {
+    out, scenario: sc.name, scenarioFile, wave: sc.wave, baseSha: sc.baseSha, configKey: key, ciJobs, loop: { path: loop, ...loopId }, project: full,
+    holdout: { ...holdout, source: holdoutDir, sha256: holdoutHashes }, holdoutTotal: sc.holdoutTotal ?? null,
+  };
   writeFileSync(join(out, 'bench.json'), JSON.stringify(meta, null, 2) + '\n');
 
   const rules = RELAY_SCRIPTS.filter((s) => existsSync(join(loop, 'scripts', s))).map((s) => `Bash(node ${clone}/.claude/scripts/${s} *)`);
@@ -245,7 +302,7 @@ export function prepare(ref, opts) {
     out, clone, remote, state, baseSha: sc.baseSha, scenario: sc.name, wave: sc.wave, configKey: key, loop: loopId, rules, env,
     exports: Object.entries(env).map(([k, v]) => `export ${k}=${JSON.stringify(v)}`),
     waveArgsCommand: `node ${clone}/.claude/scripts/wave-args.js --repo ${clone} --wave ${sc.wave}`,
-    holdout: { dir: join(out, 'holdout'), ...holdout },
+    holdout,
     next: `export the environment, run \`node scripts/bench.js doctor ${out}\` in the same Bash call as the wave, and start \`node scripts/bench.js sample ${out}\` in the background`,
   };
 }
@@ -367,19 +424,33 @@ function readLoad(stateDir) {
 /**
  * Runs the holdout tests on the final default branch: a scratch clone of the bare remote, the holdout files copied over
  * their paths (over the tail task's own test, where wave 1's tail lands at the same path), the project's install, then the
- * scenario's holdoutCommand. passed is null when that could not be measured (no command, a failed install or no count).
+ * scenario's holdoutCommand. passed is null when that could not be measured (no command, a holdout file changed or
+ * missing since prepare, a failed install or no count). The files come from the scenario's holdout directory, checked
+ * against the sha-256 prepare recorded; a directory prepared before 2.5.4 kept its own copy in <out>/holdout.
  * @returns {{ passed: number | null, total: number | null, error?: string }}
  */
 export function runHoldout(dir, meta) {
   const total = meta.holdoutTotal ?? null;
   if (!meta.holdout?.command) return { passed: null, total, error: 'the scenario has no holdoutCommand' };
+  const source = meta.holdout.source ?? join(meta.out, 'holdout');
+  const files = {};
+  for (const p of meta.holdout.paths) {
+    try {
+      files[p] = readFileSync(join(source, p));
+    } catch (e) {
+      return { passed: null, total, error: `cannot read holdout file ${join(source, p)}: ${e.code ?? e.message}` };
+    }
+    if (meta.holdout.sha256 && sha256(files[p]) !== meta.holdout.sha256[p]) {
+      return { passed: null, total, error: `holdout file ${join(source, p)} changed since prepare` };
+    }
+  }
   const scratch = mkdtempSync(join(tmpdir(), 'bench-holdout-'));
   try {
     const wt = join(scratch, 'wt');
     git(scratch, ['clone', '-q', join(meta.out, 'remote.git'), wt]);
     for (const p of meta.holdout.paths) {
       mkdirSync(dirname(join(wt, p)), { recursive: true });
-      cpSync(join(meta.out, 'holdout', p), join(wt, p));
+      writeFileSync(join(wt, p), files[p]);
     }
     const sh = (cmd) => spawnSync('sh', ['-c', cmd], { cwd: wt, encoding: 'utf8', env: cleanEnv(), timeout: STEP_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
     const install = meta.project?.install;
@@ -397,12 +468,67 @@ export function runHoldout(dir, meta) {
 }
 
 /**
+ * Looks for signs that an agent's context held the held-out tests or the scenario: the scenario's canary (a string only
+ * its holdout files hold) and the scenario directory's path, in every *.jsonl and *.json file under `transcripts`.
+ * Pass the directory of the bench session's subagent transcripts (see BENCHMARK.md): the session that ran prepare saw
+ * those paths legitimately. A hit says some transcript holds that text. No hit says none does, not that no agent read
+ * the files: only a sandbox stops the read itself.
+ * @param {object} meta bench.json
+ * @param {string} transcripts a directory or one file
+ * @returns {{ files: number, canary: string[] | null, paths: string[] }} file paths relative to `transcripts`;
+ *   canary is null when the scenario has none
+ */
+export function leakCheck(meta, transcripts) {
+  const root = resolve(transcripts);
+  if (!existsSync(root)) throw new Error(`bench: --transcripts ${root} does not exist`);
+  let canary = null;
+  let scenarioDir = null;
+  if (meta.scenarioFile) {
+    let sc;
+    try {
+      sc = JSON.parse(readFileSync(meta.scenarioFile, 'utf8'));
+    } catch (e) {
+      throw new Error(`bench: cannot read the scenario ${meta.scenarioFile} for its canary: ${e.code ?? e.message}`);
+    }
+    canary = typeof sc.canary === 'string' && sc.canary.trim().length >= 16 ? sc.canary : null;
+    scenarioDir = dirname(meta.scenarioFile);
+  }
+  const needles = [];
+  if (scenarioDir) {
+    needles.push(scenarioDir);
+    try {
+      const real = realpathSync(scenarioDir); // /var and /private/var on macOS: an agent may print either
+      if (real !== scenarioDir) needles.push(real);
+    } catch {
+      // a scenario directory that is gone: its path as recorded is the only form
+    }
+  }
+  const files = [];
+  const walk = (p) => {
+    const st = statSync(p);
+    if (st.isDirectory()) {
+      for (const e of readdirSync(p, { withFileTypes: true })) if (!e.isSymbolicLink()) walk(join(p, e.name));
+    } else if (/\.jsonl?$/.test(p)) files.push(p);
+  };
+  walk(root);
+  const hits = { canary: [], paths: [] };
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8');
+    const name = relative(root, f) || basename(f);
+    if (canary && text.includes(canary)) hits.canary.push(name);
+    if (needles.some((n) => text.includes(n))) hits.paths.push(name);
+  }
+  return { files: files.length, canary: canary ? hits.canary : null, paths: hits.paths };
+}
+
+/**
  * The record of a run: reads <dir>/bench.json, the workflow outputs and the load samples, and runs the holdout tests on
- * the final default branch.
+ * the final default branch. With `transcripts`, the record's leakCheck is leakCheck()'s answer; without, it is null.
  * @param {string} dir
  * @param {string[]} outputFiles workflow run outputs ({ result, workflowProgress }), in launch order
+ * @param {{ transcripts?: string }} [opts]
  */
-export function collect(dir, outputFiles) {
+export function collect(dir, outputFiles, opts = {}) {
   const meta = readMeta(dir);
   if (outputFiles.length === 0) throw new Error('bench: collect needs at least one run output file');
   const outputs = outputFiles.map((f) => {
@@ -412,8 +538,10 @@ export function collect(dir, outputFiles) {
       throw new Error(`bench: cannot read run output ${f}: ${e.message}`);
     }
   });
+  const leaks = opts.transcripts ? leakCheck(meta, opts.transcripts) : null;
   const holdout = runHoldout(dir, meta);
   const record = buildRecord({ meta, outputs, load: readLoad(join(meta.out, 'state')), holdout });
   if (holdout.error) record.holdoutError = holdout.error;
+  record.leakCheck = leaks;
   return record;
 }

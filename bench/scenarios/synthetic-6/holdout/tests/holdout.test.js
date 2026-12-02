@@ -1,3 +1,4 @@
+// bench-canary-synthetic-6-c575efef7b4b781736225035bc23258a: a string only the held-out files hold (docs/BENCHMARK.md, "contamination").
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { slugify } from '../src/slug.js';

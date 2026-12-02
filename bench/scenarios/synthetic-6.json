@@ -1,5 +1,6 @@
 {
   "name": "synthetic-6",
+  "canary": "bench-canary-synthetic-6-c575efef7b4b781736225035bc23258a",
   "source": "seed:synthetic-6/seed",
   "baseSha": "c1fbd21634865cc81bd152796acd3821c4413602",
   "spec": "docs/spec.md",
