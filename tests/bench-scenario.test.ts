@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { main as specLint } from '../scripts/spec-lint.js';
 // @ts-expect-error plain JavaScript module with JSDoc
-import { buildSeedRepo, configKey, mergeProject, prepare } from '../bench/scenario.js';
+import { buildSeedRepo, collect, configKey, isInside, leakCheck, mergeProject, prepare, readMeta } from '../bench/scenario.js';
 
 // Task 4.3: scenarios and `bench.js prepare|doctor`. Real git, no network, no agent. The CI checkout is shallow, so the
 // v2.4 wave 1 base commit does not exist there: prepare is tried on a fixture source repo this test builds, and the real
@@ -95,6 +96,20 @@ describe('the real scenarios', () => {
     });
   }
 
+  it('each real scenario has a canary that its holdout files hold and no other tracked file does', () => {
+    const tracked = git(root, 'ls-files', '-z').split('\0').filter((f) => f && existsSync(join(root, f)) && lstatSync(join(root, f)).isFile());
+    for (const name of names) {
+      const sc = JSON.parse(readFileSync(join(SCENARIOS, `${name}.json`), 'utf8'));
+      expect(typeof sc.canary, name).toBe('string');
+      expect(sc.canary.length, name).toBeGreaterThanOrEqual(16);
+      const holdoutDir = join(SCENARIOS, sc.holdoutDir ?? `${name}.holdout`);
+      for (const p of sc.holdout) expect(readFileSync(join(holdoutDir, p), 'utf8'), p).toContain(sc.canary);
+      const allowed = new Set([`bench/scenarios/${name}.json`, ...sc.holdout.map((p: string) => join('bench', 'scenarios', sc.holdoutDir ?? `${name}.holdout`, p))]);
+      const elsewhere = tracked.filter((f) => !allowed.has(f) && readFileSync(join(root, f), 'latin1').includes(sc.canary));
+      expect(elsewhere, name).toEqual([]);
+    }
+  });
+
   it('v24-wave-1 starts from the commit wave 1 started from and keeps its tail test as the holdout', () => {
     const sc = JSON.parse(readFileSync(join(SCENARIOS, 'v24-wave-1.json'), 'utf8'));
     expect(sc.baseSha).toBe('844e886f5901023a6f458bfebac07527c7d6f4a6');
@@ -182,10 +197,42 @@ describe('prepare', () => {
     expect(git(remote, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
   });
 
-  it('moves the holdout out of the clone, to <out>/holdout', () => {
+  it('keeps the holdout out of the run directory, and records where it is and its sha-256', () => {
     expect(existsSync(join(out, 'clone', 'tests', 'hold.test.js'))).toBe(false);
     expect(git(join(out, 'clone'), 'ls-files', 'tests')).toBe('');
-    expect(existsSync(join(out, 'holdout', 'tests', 'hold.test.js'))).toBe(true);
+    expect(existsSync(join(out, 'holdout'))).toBe(false);
+    const meta = JSON.parse(readFileSync(join(out, 'bench.json'), 'utf8'));
+    expect(meta.holdout.source).toBe(join(fx.scenarios, 'fx.holdout'));
+    const bytes = readFileSync(join(fx.scenarios, 'fx.holdout', 'tests', 'hold.test.js'));
+    expect(meta.holdout.sha256).toEqual({ 'tests/hold.test.js': createHash('sha256').update(bytes).digest('hex') });
+    expect(JSON.stringify(result.holdout)).not.toContain(fx.scenarios);
+  });
+
+  it('links .claude to a copy of the loop without tests, bench, docs, git history or links back', () => {
+    const copy = join(out, 'loop');
+    for (const l of ['workflows', 'agents', 'scripts', 'slot.sh']) {
+      expect(realpathSync(join(out, 'clone', '.claude', l)).startsWith(realpathSync(copy) + '/'), l).toBe(true);
+    }
+    expect(readdirSync(copy).sort()).toEqual(['claude', 'install.sh', 'package.json', 'scripts', 'templates']);
+    const all = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? all(join(d, e.name)) : [join(d, e.name)]));
+    const files = all(copy);
+    expect(files.filter((f) => /\.test\.[cm]?[jt]sx?$/.test(f) || f.includes('node_modules'))).toEqual([]);
+    expect(files.filter((f) => lstatSync(f).isSymbolicLink())).toEqual([]);
+    // the scripts import ../package.json and ../claude/lib, so both resolve inside the copy
+    expect(existsSync(join(dirname(realpathSync(join(out, 'clone', '.claude', 'scripts'))), 'package.json'))).toBe(true);
+    expect(existsSync(join(copy, 'claude', 'lib', 'merge.js'))).toBe(true);
+    // the bench CLI imports ../bench, which the copy leaves out
+    expect(existsSync(join(copy, 'scripts', 'bench.js'))).toBe(false);
+    expect(existsSync(join(copy, 'scripts', 'wave-args.js'))).toBe(true);
+  });
+
+  it('runs the fake gh and the CI hook from copies in <out>/bench, so nothing on PATH or in the hook leads to a checkout', () => {
+    expect(realpathSync(join(out, 'bin', 'gh'))).toBe(realpathSync(join(out, 'bench', 'bin', 'gh')));
+    for (const f of ['fake-gh.js', 'ci.js']) expect(existsSync(join(out, 'bench', f)), f).toBe(true);
+    const hook = readFileSync(join(out, 'remote.git', 'hooks', 'post-receive'), 'utf8');
+    expect(hook).toContain(realpathSync(join(out, 'bench', 'ci.js')));
+    expect(hook).not.toContain(root);
+    expect(hook).not.toContain(realpathSync(root));
   });
 
   it('writes loop.local.json with the overrides merged and a github name that is never a real repository', () => {
@@ -265,7 +312,7 @@ describe('prepare on the synthetic scenario', () => {
     const r = prepare('synthetic-6', { loop: root, out, ciJobs: 1 });
     expect(r.baseSha).toBe(JSON.parse(readFileSync(join(SCENARIOS, 'synthetic-6.json'), 'utf8')).baseSha);
     expect(git(join(out, 'clone'), 'rev-parse', 'HEAD')).toBe(r.baseSha);
-    expect(readdirSync(join(out, 'holdout', 'tests')).length).toBeGreaterThan(0);
+    expect(existsSync(join(out, 'holdout'))).toBe(false);
     expect(existsSync(join(out, 'clone', 'tests', 'holdout.test.js'))).toBe(false);
     const w = spawnSync('node', [join(root, 'scripts', 'wave-args.js'), '--repo', join(out, 'clone'), '--wave', '1'], { encoding: 'utf8', env: cleanEnv() });
     expect(w.status, w.stderr).toBe(0);
@@ -274,5 +321,105 @@ describe('prepare on the synthetic scenario', () => {
     expect(args.project.github).toBe('bench.invalid/bench');
     expect(realpathSync(args.project.repo)).toBe(realpathSync(join(out, 'clone')));
     expect(r.env.BENCH_CI_JOBS).toBe('1');
+  });
+});
+
+describe('leak routes: where --out may be, the canary and the leak check', () => {
+  const fx = fixture();
+  const CANARY = `test-canary-${'0123456789abcdef'.repeat(2)}`;
+  const holdoutFile = join(fx.scenarios, 'fxc.holdout', 'tests', 'hold.test.js');
+  mkdirSync(dirname(holdoutFile), { recursive: true });
+  writeFileSync(holdoutFile, `// ${CANARY}\nimport { test } from 'node:test';\ntest('x', () => {});\n`);
+  const scenario = (extra: object) => {
+    const base = JSON.parse(readFileSync(fx.scenarioFile, 'utf8'));
+    const file = join(fx.scenarios, `fxc-${Object.keys(extra).join('-') || 'plain'}-${Math.random().toString(36).slice(2, 8)}.json`);
+    writeFileSync(file, JSON.stringify({ ...base, name: 'fxc', holdoutDir: 'fxc.holdout', ...extra }));
+    return file;
+  };
+
+  it('refuses an --out inside the loop checkout or the scenario directory, before writing anything', () => {
+    const inLoop = join(root, `bench-out-${process.pid}`);
+    expect(() => prepare(fx.scenarioFile, { loop: root, out: inLoop, source: fx.source })).toThrow('inside the loop checkout');
+    expect(existsSync(inLoop)).toBe(false);
+    expect(() => prepare(fx.scenarioFile, { loop: root, out: join(fx.scenarios, 'run'), source: fx.source })).toThrow('inside the scenario directory');
+    expect(existsSync(join(fx.scenarios, 'run'))).toBe(false);
+  });
+
+  it('isInside: a child named ..run is inside, a sibling is not, and case does not matter where the file system ignores it', () => {
+    expect(isInside(root, root)).toBe(true);
+    expect(isInside(join(root, '..run'), root)).toBe(true);
+    expect(isInside(join(root, '..', 'elsewhere'), root)).toBe(false);
+    expect(isInside(`${root}-other`, root)).toBe(false);
+    const swapped = root.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+    // On a case-insensitive volume (macOS by default) the swapped path is the checkout itself; elsewhere it does not exist.
+    expect(isInside(join(swapped, 'run'), root)).toBe(existsSync(swapped));
+  });
+
+  it('refuses a canary that a holdout file lacks, or one too short to be unique', () => {
+    expect(() => prepare(scenario({ canary: `other-${CANARY}` }), { loop: root, out: join(tmp('c1'), 'run'), source: fx.source })).toThrow("does not contain the scenario's canary");
+    expect(() => prepare(scenario({ canary: 'short' }), { loop: root, out: join(tmp('c2'), 'run'), source: fx.source })).toThrow('at least 16 characters');
+  });
+
+  it('finds the canary and the scenario path in subagent transcripts, and collect records it', () => {
+    const out = join(tmp('leak'), 'run');
+    prepare(scenario({ canary: CANARY }), { loop: root, out, source: fx.source });
+    const t = tmp('transcripts');
+    mkdirSync(join(t, 'wf', 'a'), { recursive: true });
+    mkdirSync(join(t, 'wf', 'b'), { recursive: true });
+    writeFileSync(join(t, 'wf', 'a', 'agent-1.jsonl'), `${JSON.stringify({ message: { content: `cat says // ${CANARY}` } })}\n`);
+    writeFileSync(join(t, 'wf', 'b', 'agent-2.jsonl'), `${JSON.stringify({ message: { content: `ls ${fx.scenarios}` } })}\n`);
+    writeFileSync(join(t, 'wf', 'b', 'agent-3.jsonl'), `${JSON.stringify({ message: { content: 'nothing to see' } })}\n`);
+    writeFileSync(join(t, 'wf', 'notes.txt'), CANARY); // not a transcript
+    const meta = readMeta(out);
+    expect(leakCheck(meta, t)).toEqual({ files: 3, unread: 0, canary: ['wf/a/agent-1.jsonl'], paths: ['wf/b/agent-2.jsonl'], twins: null });
+    // A twin: a file at a holdout path inside the loop checkout (v24-wave-1's tail test), named by its absolute path.
+    const checkout = tmp('checkout');
+    mkdirSync(join(checkout, 'tests'), { recursive: true });
+    writeFileSync(join(checkout, 'tests', 'hold.test.js'), 'the same test, without the canary\n');
+    writeFileSync(join(t, 'wf', 'b', 'agent-4.jsonl'), `${JSON.stringify({ message: { content: `cat ${join(checkout, 'tests', 'hold.test.js')}` } })}\n`);
+    expect(leakCheck({ ...meta, loop: { ...meta.loop, path: checkout } }, t)).toMatchObject({ files: 4, twins: ['wf/b/agent-4.jsonl'] });
+    // Nothing to look for (a directory prepared before 2.5.4 has no scenarioFile): no answer, not a clean one.
+    expect(leakCheck({ ...meta, scenarioFile: undefined }, t)).toBeNull();
+    rmSync(join(t, 'wf', 'a'), { recursive: true });
+    rmSync(join(t, 'wf', 'b', 'agent-2.jsonl'));
+    rmSync(join(t, 'wf', 'b', 'agent-4.jsonl'));
+    expect(leakCheck(meta, t)).toEqual({ files: 1, unread: 0, canary: [], paths: [], twins: null });
+    // A transcript that cannot be read is counted and skipped, not fatal (root reads it anyway).
+    writeFileSync(join(t, 'wf', 'b', 'agent-5.jsonl'), '{}\n');
+    chmodSync(join(t, 'wf', 'b', 'agent-5.jsonl'), 0o000);
+    let readable = true;
+    try {
+      readFileSync(join(t, 'wf', 'b', 'agent-5.jsonl'));
+    } catch {
+      readable = false;
+    }
+    expect(leakCheck(meta, t)).toMatchObject(readable ? { files: 2, unread: 0 } : { files: 1, unread: 1 });
+    chmodSync(join(t, 'wf', 'b', 'agent-5.jsonl'), 0o644);
+    rmSync(join(t, 'wf', 'b', 'agent-5.jsonl'));
+    const output = join(t, 'output.json');
+    writeFileSync(output, JSON.stringify({ result: {}, workflowProgress: [] }));
+    const r = cli(['collect', out, output, '--transcripts', t]);
+    expect(r.code, r.err).toBe(0);
+    expect(lastJson(r.out).leakCheck).toEqual({ files: 2, unread: 0, canary: [], paths: [], twins: null });
+    expect(lastJson(cli(['collect', out, output]).out).leakCheck).toBeNull();
+    expect(() => leakCheck(meta, join(t, 'missing'))).toThrow('does not exist');
+  });
+
+  it('collect refuses a holdout file that changed since prepare', () => {
+    const out = join(tmp('chg'), 'run');
+    const file = scenario({ canary: CANARY });
+    prepare(file, { loop: root, out, source: fx.source });
+    const output = join(tmp('chg-o'), 'output.json');
+    writeFileSync(output, JSON.stringify({ result: {}, workflowProgress: [] }));
+    const before = readFileSync(holdoutFile, 'utf8');
+    try {
+      writeFileSync(holdoutFile, `${before}test('y', () => {});\n`);
+      const r = collect(out, [output]);
+      expect(r.holdout).toMatchObject({ passed: null });
+      expect(r.holdoutError).toContain('changed since prepare');
+    } finally {
+      writeFileSync(holdoutFile, before);
+    }
+    expect(collect(out, [output]).holdout).toEqual({ passed: 1, total: 1 });
   });
 });

@@ -91,7 +91,9 @@ scorecards were written with `--records` and carry a priced `Total cost: $x` sig
 `{ costPerTask, estimateUsd, basis }`, the median dollars per task of the newest three priced scorecards times the
 wave's tasks, and a second stderr line prints `wave-args: estimated $<x> at API prices for <k> tasks (median of
 <files>)`. That is the figure to compare with what is left of the usage window: API-equivalent dollars track usage,
-context tokens do not. Unpriced scorecards add nothing to it; with none priced, `budget` has no `cost`.
+context tokens do not. Unpriced scorecards add nothing to it; with none priced, `budget` has no `cost`. A priced total
+that left out unpriced agents or missing runs still counts (its basis entry has `partial: true`), and a third stderr
+line names those scorecards and says the estimate is low.
 
 By hand: read `.claude/loop.local.json` in the repo and pass it whole as `args.project`:
 
@@ -345,7 +347,10 @@ text, the critic's evidence quotes), and secret-shaped strings are redacted. A r
 its last extraction by the same extractor version and price table is skipped, so running it again is cheap; a record
 is never replaced by one built from fewer agent files (`--force` does both). Since 2.5.3 the session transcript counts
 toward "changed" only while a run is unfinished, so the runs of a session that is still open are not re-extracted on
-every call, and a record kept as the fuller one is reported once (`keptFuller`), then counted as unchanged. Keep the records directory
+every call, and a record kept as the fuller one is reported once (`keptFuller`), then counted as unchanged (since
+2.5.4 also while the session of a cut-short run keeps growing). Manifests are written to a temporary file and renamed
+into place, so a crash never leaves one empty; when the records directory cannot be written, the run is still kept and
+stderr says so. Keep the records directory
 out of public repositories: commands and agent texts name local paths and project details.
 
 The second form prints tokens and API-equivalent cost per role, each cache write at the rate its API call recorded

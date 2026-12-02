@@ -354,6 +354,21 @@ def source_signature(paths):
     return h.hexdigest()
 
 
+def write_json_atomic(path, obj):
+    """Writes JSON to a temporary file in the same directory, then renames it over path: a crash leaves the old file."""
+    tmp = f'{path}.tmp-{os.getpid()}'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(obj, f, indent=1)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def write_jsonl(path, rows):
     with open(path, 'w', encoding='utf-8') as f:
         for r in rows:
@@ -406,7 +421,8 @@ def extract(args):
         meta_files = sorted(glob.glob(os.path.join(run_dir, 'agent-*.meta.json')))
         # The session transcript counts only while the run is unfinished: it keeps growing for as long as the session
         # lives, but once the run has ended the human messages inside its window no longer change.
-        sig = source_signature([journal_path, run_path] + ([] if run_file else [session_path]) + agent_files + meta_files)
+        stable = source_signature([journal_path, run_path] + agent_files + meta_files)
+        sig = stable if run_file else source_signature([journal_path, run_path, session_path] + agent_files + meta_files)
         manifest_path = os.path.join(dest, 'manifest.json')
         if not args.force and os.path.exists(manifest_path):
             try:
@@ -414,16 +430,19 @@ def extract(args):
                     old = json.load(f)
             except (OSError, ValueError):
                 old = {}
-            if sig in (old.get('sourceSignature'), old.get('keptAgainst')):
+            # keptAgainst leaves the session out: a kept record is not rebuilt, so a growing session changes nothing.
+            if sig == old.get('sourceSignature') or stable == old.get('keptAgainst'):
                 skipped += 1
                 continue
             if ((old.get('sources') or {}).get('agentFiles') or 0) > len(agent_files):
                 # Claude Code swept some agent files since: keep the fuller record, and remember the poorer sources so
                 # the next run counts this one as unchanged instead of reporting it again.
                 kept += 1
-                old['keptAgainst'] = sig
-                with open(manifest_path, 'w', encoding='utf-8') as f:
-                    json.dump(old, f, indent=1)
+                old['keptAgainst'] = stable
+                try:
+                    write_json_atomic(manifest_path, old)
+                except OSError as e:
+                    print(f'run-records: could not mark {dest} as kept ({e}); it will be reported as kept again', file=sys.stderr)
                 continue
         os.makedirs(dest, exist_ok=True)
         agents, timeline = [], []
@@ -461,8 +480,7 @@ def extract(args):
                         'session': session_path if os.path.exists(session_path) else None},
             'sourceSignature': sig,
         }
-        with open(manifest_path, 'w', encoding='utf-8') as f:
-            json.dump(manifest, f, indent=1)
+        write_json_atomic(manifest_path, manifest)
         # A cut-short run first filed under unknown/ and now under its project: drop the old copy so it counts once.
         stale = os.path.join(out_root, 'unknown', run_id)
         if project and os.path.isdir(stale) and os.path.abspath(stale) != os.path.abspath(dest):

@@ -293,4 +293,22 @@ describe('wave-args cost estimate', () => {
       'wave-args: estimated $7.50 at API prices for 3 tasks (median of 2026-11-10-wave-1-loop.md)\n',
     );
   });
+
+  it('CLI: keeps a partial total in the estimate and says the estimate is low', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'wave-args-partial-'));
+    mkdirSync(join(repo, '.claude'));
+    mkdirSync(join(repo, 'docs'));
+    mkdirSync(join(repo, 'cards'));
+    writeFileSync(join(repo, '.claude', 'loop.local.json'), JSON.stringify(project));
+    writeFileSync(join(repo, 'docs', 'spec.md'), SPEC);
+    writeFileSync(join(repo, 'cards', '2026-11-10-wave-1-loop.md'), card(4, 2_000_000, '$10.00 (run records; 1 run(s) missing)'));
+    writeFileSync(join(repo, 'cards', '2026-11-11-wave-2-loop.md'), card(4, 2_000_000, '$10.00 (run records)'));
+    let out = '';
+    let err = '';
+    expect(main(['node', script, '--repo', repo, '--wave', '1', '--scorecards', 'cards'], { out: (s: string) => (out += s), err: (s: string) => (err += s) })).toBe(0);
+    const cost = JSON.parse(out).budget.cost;
+    expect(cost.estimateUsd).toBe(7.5);
+    expect(cost.basis.map((b: { partial: boolean }) => b.partial)).toEqual([false, true]);
+    expect(err.split('\n')[2]).toBe('wave-args: 2026-11-10-wave-1-loop.md left out unpriced agents or missing runs, so the dollar estimate is low');
+  });
 });

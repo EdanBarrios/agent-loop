@@ -21,7 +21,8 @@
 // Since 2.5.3, when scorecards carry a priced "Total cost: $x" signal (loop-scorecard.py --records), budget also has
 // cost: { costPerTask, estimateUsd, basis }, the median cost per task of the newest three priced scorecards times the
 // wave's tasks, in API-equivalent dollars; it is printed on stderr too. A scorecard without a priced total adds nothing
-// to it, and with none, budget has no cost key.
+// to it, and with none, budget has no cost key. A priced total that left out unpriced agents or missing runs still
+// counts, and stderr says the estimate is low.
 // Exit 0: printed. Exit 1: the spec fails spec-lint, the wave has no task, or --tail names no task of the wave
 // (stderr says which). Exit 2: usage, or a file that cannot be read.
 //
@@ -90,7 +91,9 @@ export function scorecardUsage(text) {
 }
 
 /**
- * The token budget of a wave of `tasks` tasks, from scorecards; null when none is usable.
+ * The budget of a wave of `tasks` tasks, from scorecards; null when none is usable. Tokens come from the newest three
+ * scorecards with a token total; `cost`, present only when some scorecard is priced, comes from the newest three priced
+ * ones (each basis entry says whether its total is `partial`: unpriced agents or missing runs left out).
  * @param {{ name: string, text: string }[]} scorecards the *-loop.md files, any order
  * @param {number} tasks the wave's task count, tail included
  */
@@ -103,7 +106,10 @@ export function waveBudget(scorecards, tasks) {
     if (!u) continue;
     usable.push({ file: name, tokens: u.tokens, tasks: u.tasks, tokensPerTask: u.tokens / u.tasks });
     const usd = scorecardCost(text);
-    if (usd !== null) priced.push({ file: name, usd, tasks: u.tasks, usdPerTask: usd / u.tasks });
+    if (usd !== null) {
+      const partial = /^[-*]?\s*Total cost:[^\n]*\b(?:unpriced|missing)\b/m.test(text);
+      priced.push({ file: name, usd, tasks: u.tasks, usdPerTask: usd / u.tasks, partial });
+    }
   }
   const basis = usable.sort(scorecardOrder).slice(0, 3);
   if (basis.length === 0) return null;
@@ -213,6 +219,8 @@ export function main(argv, io = {}) {
     if (budget.cost) {
       const usd = budget.cost.estimateUsd.toFixed(2);
       err(`wave-args: estimated $${usd} at API prices for ${budget.tasks} tasks (median of ${budget.cost.basis.map((b) => b.file).join(', ')})\n`);
+      const partial = budget.cost.basis.filter((b) => b.partial).map((b) => b.file);
+      if (partial.length) err(`wave-args: ${partial.join(', ')} left out unpriced agents or missing runs, so the dollar estimate is low\n`);
     }
   }
   out(`${JSON.stringify(r.args, null, 1)}\n`);

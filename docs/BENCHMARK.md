@@ -34,8 +34,10 @@ GitHub cannot hold, so a replay never reaches a real repository.
    ```
 
    `prepare` makes a bare remote holding only the history up to the scenario's base commit, a clone whose `origin` is that
-   remote, the loop links (`install.sh`), `loop.local.json` with the overrides, and the held-out tests moved out of the
-   clone. It prints one JSON line: the allow rules, the environment, the `wave-args` command and the configuration key.
+   remote, a copy of the loop in `<dir>/loop` (no tests, bench, docs or git history; see "contamination" below), the
+   links to that copy (its `install.sh`) and `loop.local.json` with the overrides. The held-out tests stay in the
+   scenario's directory, outside `<dir>`; `bench.json` keeps their sha-256. `--out` must not be inside the loop
+   checkout, the bench checkout or the scenario directory. It prints one JSON line: the allow rules, the environment, the `wave-args` command and the configuration key.
    It never writes a settings file (the loop never changes a permission setting).
 3. **Add the allow rules it printed (H7)** to `~/.claude/settings.json`: one
    `Bash(node <dir>/clone/.claude/scripts/<script> *)` per relay script, for exactly that `--out`. If the Bash sandbox is
@@ -63,12 +65,18 @@ GitHub cannot hold, so a replay never reaches a real repository.
 7. **Collect** one record per run:
 
    ```
-   node scripts/bench.js collect <dir> <run output.json>...
+   node scripts/bench.js collect <dir> <run output.json>... --transcripts <workflow run folder>
    ```
 
    The record has the makespan (first agent start to the end of the last merge relay), agent minutes, tokens per role,
    tasks merged of tasks, fix rounds, escalations, reverts, the load summary (`load: null` without the sampler) and the
-   held-out tests' pass count, measured by running them on the final default branch of the bare remote.
+   held-out tests' pass count, measured by running them on the final default branch of the bare remote. A held-out file
+   that changed since `prepare` gives no pass count and a `holdoutError`. `--transcripts` adds the leak check (see
+   "contamination"): pass the folder of the workflow run this record is about, which Claude Code keeps under
+   `~/.claude/projects/<folder named after the clone's path>/<session id>/subagents/workflows/<run id>/` (with a
+   relaunch, the folder of each run, one `collect` per run, or their common `subagents` folder if that session ran
+   nothing else). Not the session's own transcript: the session that ran `prepare` saw the scenario's paths. Without
+   the flag the record's `leakCheck` is `null`.
 8. **Compare** all the records of all the configurations:
 
    ```
@@ -80,7 +88,9 @@ GitHub cannot hold, so a replay never reaches a real repository.
    For each metric it prints the mean with a 95% interval (Wilson for rates, a t interval for times and tokens, no
    interval for fewer than 2 records) and, for every pair of configurations, the difference of the means with a Welch 95%
    interval. It reports two separate facts: whether the two single-configuration intervals overlap, and whether the
-   interval of the difference includes 0. Only the second says the configurations differ.
+   interval of the difference includes 0. Only the second says the configurations differ. Each configuration also has
+   `leakCheck: { checked, withHits }`: how many of its records were collected with `--transcripts`, and in how many the
+   check found something. Leave a record with a hit out of the comparison.
 
 ## What it costs
 
@@ -107,19 +117,63 @@ Do not run replays in parallel on one machine: load changes the makespan, and th
 
 ## What it cannot tell you: contamination
 
-A loop under test at 2.4.0 or later carries wave 1's reference solutions in its own files: the merged code and the tail
-test of wave 1 are part of the loop checkout, and the clone's `.claude` links lead into that checkout. An agent that
-follows the links can read the solutions, and the held-out tests under `bench/scenarios/` too. So the `v24-wave-1`
-scenario supports relative comparisons between configurations, not an absolute correctness score: a holdout pass rate of
-100% does not mean the loop can build wave 1 from the spec, only that two configurations that could both see the answer
-differ, or do not, in time, tokens, merge rate and interventions. The same holds for `synthetic-6`, whose held-out test
-is also in the loop checkout.
+An agent can reach the answers three ways: by following the clone's links, by finding a copy of the held-out tests
+next to its work, or by reading any file on the machine by its absolute path. Since 2.5.4 `prepare` closes the first
+two:
 
-Only the sandbox read rules (H4) could hide the source checkout and the loop files from agents: the
-`permissions.deny` read rules `scripts/isolation.js` lists. Even with them on, read every correctness figure as a
-comparison between configurations of one loop version until a replay shows the agents could not read the reference
-solutions, and never compare records of different scenarios or of loop
-checkouts at different commits as if they measured the same task.
+- The clone's `.claude` links lead to `<dir>/loop`, a copy of the loop's `install.sh`, `package.json`, `templates`,
+  `claude` and `scripts` without test files, links back, the bench, the docs or git history. Before 2.5.4 they led
+  into the loop checkout, where `bench/scenarios/` holds every scenario's held-out tests.
+- The held-out tests are never copied under `<dir>`. `collect` reads them from the scenario's directory and checks them
+  against the sha-256 in `bench.json`.
+- The fake `gh` on `PATH` and the CI the remote's hook runs are copies in `<dir>/bench`, so neither leads into the bench
+  checkout either.
+- `--out` cannot be inside the loop checkout, the bench checkout or the scenario directory, where `ls ..` or that
+  checkout's git history would hold the answers.
+
+Two limits remain.
+
+1. **`v24-wave-1` carries its answer in the loop.** A loop under test at 2.4.0 or later contains wave 1's
+   reference solutions, its merged code, in its own `claude/` and `scripts/`, the files the wave runs, so the copy
+   carries them too. That scenario supports relative comparisons between configurations of one loop version,
+   not an absolute correctness score: a holdout pass rate of 100% does not mean the loop can build wave 1 from the spec. `synthetic-6` has no such answer in the copy: its
+   reference solution is in the loop checkout's `tests/bench-e2e.test.ts` (the stub wave) and its held-out test in
+   `bench/scenarios/`, and the copy leaves both out.
+2. **Nothing stops a read by absolute path.** `bench.json`, one directory above the clone, names the loop checkout and
+   the scenario file, and `cat`, `grep` or `git -C <checkout> log` reach them. `permissions.deny` read rules do not stop a
+   subprocess. Only the Bash sandbox's `sandbox.filesystem.denyRead` (H4) would hide the source checkout and
+   the loop files from agents, and today it does not work with the loop: in
+   a test with Claude Code 2.1.334 on macOS, `git worktree add` failed inside the sandbox ("could not create directory
+   of '.git/worktrees/...': Operation not permitted") even with the repository's `.git` in `allowWrite`, so workers
+   cannot create their worktrees, and writes to `.git/hooks` were refused too. Running git outside the sandbox
+   (`excludedCommands`) reopens the route (`git -C <checkout> show`, `git diff --no-index`). Until a sandboxed wave
+   works, the bench relies on detection.
+
+**Detection.** Each real scenario has a `canary`: a random string that every one of its held-out files contains and no
+other file in the repository does (a test checks both). `collect --transcripts` looks, in every `*.jsonl` and `*.json`
+file of the transcripts, for three things:
+
+- the canary;
+- the scenario directory's path;
+- the absolute path of a twin, a file at a held-out path inside the loop checkout.
+
+It records `leakCheck: { files, unread, canary: [...], paths: [...], twins: [...] }`, each list naming the transcript
+files with a hit (`canary` is `null` for a scenario without one, `twins` when the checkout has none; `unread` counts
+files it could not read). For a directory prepared before 2.5.4 there is nothing to look for, and `leakCheck` is `null`,
+as without the flag. A hit means some agent's context held the held-out text or found where it lives: leave that
+record out.
+
+No hit is evidence, not proof:
+
+- An agent could read a file through a command whose output never shows the canary (`grep -c`, `wc`).
+- A transcript Claude Code has swept is not there to check.
+- `v24-wave-1` has a blind spot. Its tail test is also in the loop checkout, as `tests/v24-wave1.test.ts`, identical to
+  the held-out copy except for the canary line, and `bench.json` names that checkout. Reading the twin shows no canary.
+  Only the twin's absolute path is a needle, and a read through a relative path (`cd` into the checkout, then `cat`)
+  does not show it.
+
+Read every correctness figure as a comparison between configurations of one loop version, and never compare records
+of different scenarios or of loop checkouts at different commits as if they measured the same task.
 
 ## Reading the result
 

@@ -1,5 +1,6 @@
 {
   "name": "v24-wave-1",
+  "canary": "bench-canary-v24-wave-1-558e4e0a89e1c28b706684ea9a792bbb",
   "source": "loop",
   "baseSha": "844e886f5901023a6f458bfebac07527c7d6f4a6",
   "spec": "docs/agent-loop-v2/2026-11-24-agent-loop-v2-4-tasks.md",

@@ -289,7 +289,7 @@ describe('the synthetic scenario replayed under two configurations', () => {
     expect(a.record.config).not.toBe(b.record.config);
     for (const p of [a, b]) {
       expect(existsSync(join(p.dir, 'clone', 'tests', 'holdout.test.js'))).toBe(false);
-      expect(existsSync(join(p.dir, 'holdout', 'tests', 'holdout.test.js'))).toBe(true);
+      expect(existsSync(join(p.dir, 'holdout'))).toBe(false); // the held-out tests stay in the scenario's directory
     }
   });
 
