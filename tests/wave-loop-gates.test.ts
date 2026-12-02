@@ -192,7 +192,8 @@ describe('wave-loop without gates or reality', () => {
   it('gives the v1 result plus empty reality and decisions', async () => {
     const { out, calls } = await runWave(green);
     expect(calls).toEqual(greenCalls);
-    expect(Object.keys(out).sort()).toEqual(['decisions', 'escalations', 'findings', 'gate', 'integration', 'isolation', 'loopVersion', 'models', 'project', 'reality', 'state', 'tasks', 'timings', 'wave']);
+    expect(Object.keys(out).sort()).toEqual(['decisions', 'escalations', 'failCause', 'findings', 'gate', 'integration', 'isolation', 'loopVersion', 'models', 'project', 'reality', 'state', 'tasks', 'timings', 'wave']);
+    expect(out.failCause).toBeNull();
     expect(out.gate).toBe('PASS');
     expect(out.reality).toBeNull();
     expect(out.decisions).toEqual([]);
@@ -268,28 +269,39 @@ describe('wave-loop models', () => {
     expect(out.gate).toBe('PASS');
   });
 
-  it('treats a null critic result as the usage-limit case: swaps once to claude-opus-5-5/high and retries', async () => {
+  // 2.5.6: a null is not read as a usage limit any more. The probe runs, the same model is asked once more, and only then
+  // does this one call run on claude-opus-5-5; models.critic keeps the configured model.
+  it('a null critic result twice moves that one call to claude-opus-5-5/high, after the probe and a second try', async () => {
     const nullOnFable = (opts: Opts) => (opts.model === 'claude-fable-5-2' ? null : merge);
-    const { out, calls, optsSeen, escalations } = await runWave({ ...green, 'critic:2.1 r1': nullOnFable });
-    expect(calls).toEqual(['worker:2.1', 'test-edits:2.1 r1', 'critic:2.1 r1', 'critic:2.1 r1', 'merger:2.1']);
+    const probeOk = { status: 'ran', exitCode: 0, stdout: '' };
+    const { out, calls, optsSeen, escalations } = await runWave({ ...green, 'critic:2.1 r1': nullOnFable, 'critic:2.1 r1 again': nullOnFable, 'critic:2.1 r1 fallback': nullOnFable, 'probe:critic:2.1 r1': probeOk });
+    expect(calls).toEqual(['worker:2.1', 'test-edits:2.1 r1', 'critic:2.1 r1', 'critic:2.1 r1 again', 'critic:2.1 r1 fallback', 'merger:2.1']);
     expect(optsSeen.filter((o) => o.label.startsWith('critic')).map((o) => [o.model, o.effort])).toEqual([
+      ['claude-fable-5-2', 'high'],
       ['claude-fable-5-2', 'high'],
       ['claude-opus-5-5', 'high'],
     ]);
     expect(out.gate).toBe('PASS');
     expect(escalations).toEqual([]);
     const critic = (out.models as Record<string, Record<string, unknown>>).critic;
-    expect(critic).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', swappedFrom: { model: 'claude-fable-5-2', effort: 'high' } });
-    expect(String(critic.reason)).toMatch(/nothing/);
-    expect(critic.reason).not.toBe('usage_limit');
+    expect(critic).toMatchObject({ model: 'claude-fable-5-2', effort: 'high' });
+    expect('swappedFrom' in critic).toBe(false);
   });
 
-  it('pauses the wave once when the critic returns null on both models, with exactly two critic calls', async () => {
+  it('pauses the wave when the critic returns null and so does the probe: one critic call', async () => {
     const { out, calls, escalations } = await runWave({ 'worker:2.1': opened, 'critic:2.1 r1': null });
-    expect(calls.filter((c) => c.startsWith('critic'))).toHaveLength(2);
+    expect(calls.filter((c) => c.startsWith('critic'))).toEqual(['critic:2.1 r1']);
     expect(out.gate).toBe('PAUSED');
     expect(escalations).toEqual(['wave paused: usage limit, resets unknown']);
     expect(out.paused).toMatchObject({ resetText: null });
+  });
+
+  it('pauses the wave when the critic returns null on every call while the probe passes: three critic calls', async () => {
+    const probeOk = { status: 'ran', exitCode: 0, stdout: '' };
+    const { out, calls, escalations } = await runWave({ 'worker:2.1': opened, 'critic:2.1 r1': null, 'probe:critic:2.1 r1': probeOk });
+    expect(calls.filter((c) => c.startsWith('critic'))).toEqual(['critic:2.1 r1', 'critic:2.1 r1 again', 'critic:2.1 r1 fallback']);
+    expect(out.gate).toBe('PAUSED');
+    expect(escalations).toEqual(['wave paused: usage limit, resets unknown']);
   });
 
   it('does not retry a critic error that is not a usage limit, and a second limit escalates', async () => {

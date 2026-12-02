@@ -274,7 +274,8 @@ describe('3.5 (b) a merge waits for the earlier merge’s deferred check on the 
 
   it('a blocked relay, or one that prints no JSON, is also no verdict', async () => {
     for (const answer of [{ status: 'blocked', note: 'denied' }, { status: 'ran', exitCode: 1, stdout: 'oops\n' }]) {
-      const { out, calls, escalations } = await runWave(two({ 'main:9.1': answer }), { tasks: [task('9.1'), task('9.2')] });
+      // 2.5.6: a relay that printed no JSON line is run once more (main:9.1 retry); here it prints none again.
+      const { out, calls, escalations } = await runWave(two({ 'main:9.1': answer, 'main:9.1 retry': answer }), { tasks: [task('9.1'), task('9.2')] });
       expect(calls).not.toContain('merger:9.2');
       expect(out.state['9.2']).toBe('parked');
       expect(escalations.some((e) => e.task === '9.2' && e.what === 'main not verified after 9.1')).toBe(true);
@@ -415,12 +416,12 @@ describe('3.5 (f) a merge result with outcome "locked" is a wait, not a refusal'
 });
 
 // ---- (e) version ----
-describe('3.5 (e) the loop version is 2.5.5 everywhere it is stamped', () => {
-  it('package.json, wave-loop and chain-loop agree on 2.5.5', () => {
-    expect(VERSION).toBe('2.5.5');
-    expect(source).toContain("const LOOP_VERSION = '2.5.5'");
+describe('3.5 (e) the loop version is 2.5.6 everywhere it is stamped', () => {
+  it('package.json, wave-loop and chain-loop agree on 2.5.6', () => {
+    expect(VERSION).toBe('2.5.6');
+    expect(source).toContain("const LOOP_VERSION = '2.5.6'");
     const chain = readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8');
-    expect(chain).toContain("const LOOP_VERSION = '2.5.5'");
+    expect(chain).toContain("const LOOP_VERSION = '2.5.6'");
   });
 
   it('docs/OPERATING.md documents the new settings, scripts and human steps', () => {

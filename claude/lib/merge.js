@@ -620,10 +620,24 @@ export async function mergePr(opts, deps) {
     return { state: 'red', sha, tail: lastLines(`${r.stdout}\n${r.stderr}`, LOG_LINES), message: '' }
   }
 
-  /** Open one revert PR, merge it only when its CI is green, and check the default branch again. No second revert. */
+  /**
+   * Open one revert PR, merge it only when its CI is green, and check the default branch again. No second revert.
+   * A revert PR for this PR from an earlier run (any state) means that run reverted, or began to: none is opened (2.5.6).
+   * wave-loop runs --verify-main once more when its relay printed no JSON line, and that run may be the one whose output
+   * was lost after it reverted. A list that cannot be read is not proof: no revert is made then either.
+   */
   async function revert(mergeSha, tail) {
     const branch = `revert/pr-${n}`
     const wt = `${project.worktrees || tempDir}/revert-pr-${n}`
+    const prior = await run(`gh pr list --head ${branch} --state all --json number,state,url`)
+    const priorList = prior.code === 0 ? parseJson(prior.stdout) : null
+    if (!Array.isArray(priorList)) {
+      throw new Stop('error', `PR #${n} is merged (${mergeSha}) and the default branch is red, but gh pr list --head ${branch} could not be read (${(prior.stderr || prior.stdout || `exit ${prior.code}`).trim().slice(0, 200)}), so an earlier revert cannot be ruled out; no revert was made.`)
+    }
+    if (priorList.length) {
+      const seen = priorList.map((p) => `${p && p.url ? p.url : `#${p && p.number}`} (${p && p.state ? p.state : 'state unknown'})`).join(', ')
+      throw new Stop('error', `PR #${n} already has a revert PR from an earlier run: ${seen}; no second revert. Check the default branch by hand.`)
+    }
     await must('git fetch origin', repo, 'git fetch origin')
     await must(`git worktree add ${sh(wt)} -b ${branch} origin/${base}`, repo, 'making the revert worktree')
     revertWorktree = wt

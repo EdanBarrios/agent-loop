@@ -17,6 +17,8 @@
 // --defer-main (only with project.mainCi): merge, then return mainCheck 'deferred' without waiting for main's run; the
 // caller releases its merge lock and runs --verify-main <mergeSha>, which waits for that run and reverts once on red.
 // --verify-main stops after --timeout-min minutes (default 9) with outcome 'pending', exit 5, so it can be called again.
+// It is safe to run again after a run whose output was lost (2.5.6): it only reads unless main is red, and it opens no revert
+// PR when one for this PR exists already (any state), or when that cannot be read (outcome 'error', exit 4).
 // The project config is read from <repo>/.claude/loop.local.json (syncPolicy, mainCi, install, check, checkMutates,
 // worktrees, maxBuilders, trailer, mergeLockStaleMin, mergeLockWaitMin, reuseTreeCi).
 // The merge lock (v2.5) is taken here, not by the caller: a directory <git common dir>/agent-loop-merge.lock holding
