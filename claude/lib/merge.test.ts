@@ -89,7 +89,8 @@ function baseRules(): Rule[] {
     { when: (c, cwd) => cwd === WT && /^git merge --ff-only /.test(c), reply: {} },
     { when: (c, cwd) => cwd === WT && /^git merge --no-edit /.test(c), reply: {} },
     { when: (c, cwd) => cwd === WT && /^git push origin /.test(c), reply: {} },
-    // the revert path
+    // the revert path; no revert PR from an earlier run (2.5.6)
+    { when: /^gh pr list --head revert\/pr-7 --state all --json number,state,url$/, reply: out('[]') },
     { when: /^git worktree add .*revert\/pr-7 origin\/main$/, reply: {} },
     { when: (c, cwd) => cwd === REVERT_WT && /^git revert -m 1 --no-commit /.test(c), reply: {} },
     { when: (c, cwd) => cwd === REVERT_WT && /^git commit /.test(c), reply: {} },
@@ -665,6 +666,42 @@ describe('mergePr: deferMain and verifyMain', () => {
     expect(result).toMatchObject({ outcome: 'reverted', exit: 3, mergeSha: MERGE_SHA, mainSha: REVERT_MERGE, mainCheck: 'red', revertPrUrl: 'https://github.com/example/repo/pull/8' });
     expect(count(cmds, /^git revert/)).toBe(1);
     expect(count(cmds, /^gh pr merge 7 /)).toBe(0);
+  });
+
+  // 2.5.6: wave-loop runs --verify-main once more when its relay printed no JSON line. A run whose output was lost may
+  // have reverted already: a revert PR for the PR (any state) stops a second one, and so does a list that cannot be read.
+  const priorRevert = (reply: { code?: number; stdout?: string; stderr?: string }): Rule => ({ when: /^gh pr list --head revert\/pr-7 --state all --json number,state,url$/, reply });
+  const redMain: Rule = { when: new RegExp(`^gh run list --branch main --workflow check --commit ${MERGE_SHA} `), reply: out(RUN_FAILURE) };
+
+  it('verifyMain run again after a revert PR exists: exit 4, no second revert, the earlier PR named', async () => {
+    const earlier = out(JSON.stringify([{ number: 8, state: 'MERGED', url: 'https://github.com/example/repo/pull/8' }]));
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert(earlier)], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'error', exit: 4, mergeSha: MERGE_SHA, mainCheck: 'red' });
+    expect(result.message).toContain('already has a revert PR from an earlier run: https://github.com/example/repo/pull/8 (MERGED)');
+    expect(result.message).toMatch(/no second revert/);
+    expect(count(cmds, /^git revert|^git worktree add|^gh pr create|^git push/)).toBe(0);
+  });
+
+  it('an open revert PR from an earlier run also stops the revert', async () => {
+    const earlier = out(JSON.stringify([{ number: 8, state: 'OPEN', url: 'https://github.com/example/repo/pull/8' }]));
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert(earlier)], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'error', exit: 4 });
+    expect(count(cmds, /^git revert|^gh pr create/)).toBe(0);
+  });
+
+  it('a revert-PR list that cannot be read is no proof: exit 4, no revert', async () => {
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert({ code: 1, stderr: 'HTTP 502' })], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'error', exit: 4 });
+    expect(result.message).toContain('an earlier revert cannot be ruled out');
+    expect(result.message).toContain('HTTP 502');
+    expect(count(cmds, /^git revert|^gh pr create/)).toBe(0);
+  });
+
+  it('an empty revert-PR list lets the one revert go ahead (the control)', async () => {
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert(out('[]'))], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'reverted', exit: 3 });
+    expect(count(cmds, /^gh pr list --head revert\/pr-7 /)).toBe(1);
+    expect(count(cmds, /^git revert/)).toBe(1);
   });
 
   it('verifyMain stops at mainWaitMs with a run still going: outcome pending, exit 5, no revert', async () => {

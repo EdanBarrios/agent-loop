@@ -97,6 +97,23 @@ describe('chain-loop: running waves in order', () => {
     expect(out.waves).toHaveLength(1);
   });
 
+  it('a FAIL with a failCause (wave-loop 2.5.6) still stops; the cause is logged and returned, not acted on', async () => {
+    const { out, logs } = await runChain({
+      waves: ['1', '2'],
+      answers: { '1': { ...waveResult('1', { gate: 'FAIL', escalations: [{ task: '1.1', what: 'main check relay returned nothing', cause: 'infra' }] }), failCause: 'infra' }, '2': waveResult('2') },
+    });
+    expect(out.stoppedBecause).toBe('gate_fail');
+    expect(out.failCause).toBe('infra');
+    expect(out.remaining).toEqual(['2']);
+    expect(logs.some((l) => /^Chain after wave 1: gate FAIL \(cause infra\), first-pass/.test(l))).toBe(true);
+  });
+
+  it('a result without failCause returns none and logs no cause', async () => {
+    const { out, logs } = await runChain({ waves: ['1', '2'], answers: { '1': waveResult('1', { gate: 'FAIL' }), '2': waveResult('2') } });
+    expect('failCause' in out).toBe(false);
+    expect(logs.some((l) => l.includes('(cause'))).toBe(false);
+  });
+
   it('chain.after = 2 stops after wave 1 with learning_gate', async () => {
     const { out, calls } = await runChain({
       project: { ...project, chain: { after: '2' } },
