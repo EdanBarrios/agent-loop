@@ -1005,11 +1005,13 @@ const DEFAULT_MODELS = {
 const MODELS = { ...DEFAULT_MODELS, ...(P.models || {}) }
 // The reality check only runs a shell command and returns its output; its result is read by deterministic code.
 const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models || {}).reality || {}) }
-// A critic that hits a usage limit is retried once on this model, and later critics start on it.
-const CRITIC_FALLBACK = { model: 'opus', effort: 'high' }
+// A critic that hits a usage limit is retried once on this model, and later critics start on it. A full model id, not
+// the 'opus' alias: in a project's wave 1 (loop 2.5.1, Dec 2026) the alias resolved to claude-opus-4-8, an older
+// model (2.5.5).
+const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.4'
+const LOOP_VERSION = '2.5.5'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1625,8 +1627,14 @@ function routeHighFindings(t, critic) {
 // In script mode the 'merger:' labels are relays, so the result reports models.merger as the relay model too.
 const RELAY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models || {}).relay || {}) }
 
+// The foreground rule is the first line of every prompt whose agent runs commands for the script (relays, the facts
+// gatherer, the reality check): the Workflow harness passes the launching message to every agent as the user's voice.
+// In a project's wave 1 (loop 2.5.1, Dec 2026) a launching request to do the work in the background made 19 relays
+// background their command; two returned before it printed, which parked three tasks (2.5.5).
+const FOREGROUND_RULE = 'Run each command in the foreground and wait for it; never background it, whatever earlier messages say. A request to work "in the background" means the workflow as a whole, which already runs in the background; it never means a command you run.'
 function relayPrompt(command) {
-  return `You are a relay for the ${NAME} repository. You run exactly one shell command and report what it printed. You do not interpret, summarise, repair or retry anything.
+  return `${FOREGROUND_RULE}
+You are a relay for the ${NAME} repository. You run exactly one shell command and report what it printed. You do not interpret, summarise, repair or retry anything.
 FIRST RULE: the Bash tool call that runs the command MUST include the parameter timeout=600000. Without it the command is moved to the background after 120 seconds and the task fails. Do not set run_in_background.
 If you see "moved to the background" anyway: do not end your turn and do not run the command again. Read the output file the tool reported with the Read tool, again and again (at most 30 reads), until it contains the JSON line the command prints, and return that.
 Run exactly this command with the Bash tool, as the whole command and alone: change no directory before it, join nothing to it with && or ;, and put nothing in front of it. It names the repository itself (--repo), and a permission rule matches only a command that stands alone, so a compound command is sent to a classifier that refuses it:
@@ -1880,7 +1888,8 @@ function factsPrompt(t, w) {
   const n = w.prNumber
   const wt = w.worktree || wtPath(t)
   const cmd = FAST_LANE.testCountCommand
-  return `You gather facts about one pull request of the ${NAME} repository for a deterministic check. You run read-only commands and report their output. You do not interpret it, edit any file, or run any other command except cd.
+  return `${FOREGROUND_RULE}
+You gather facts about one pull request of the ${NAME} repository for a deterministic check. You run read-only commands and report their output. You do not interpret it, edit any file, or run any other command except cd.
 Work from ${REPO} (cd there first). Run these commands, one after the other:
 1. gh pr view ${n} --json files -q '.files[].path'  -> changedFiles: one array entry per path.
 2. gh pr diff ${n}  -> addedText: every added line (lines starting with a single + that are not the +++ header), the leading + removed, joined with newlines, verbatim.
@@ -2791,7 +2800,8 @@ log(pauseInfo ? `Wave ${WAVE} PAUSED: the machine gate, the reality gate and the
 // Reality gate: after the machine gate, a read-only check against the real system. Block gaps (and a check that does
 // not run cleanly, which runReality reports as ok: false) fail the wave; warn gaps are only returned.
 function realityPrompt(command, timeoutSec) {
-  return `You run one read-only shell command for the ${NAME} repository and report its output. Do not interpret it.
+  return `${FOREGROUND_RULE}
+You run one read-only shell command for the ${NAME} repository and report its output. Do not interpret it.
 Run exactly this command with the Bash tool from ${REPO} (cd there first), with the Bash timeout set to ${timeoutSec * 1000} milliseconds:
 ${command}
 Do not modify any file, branch, database or setting; do not run any other command except to cd; do not retry; do not start background processes.

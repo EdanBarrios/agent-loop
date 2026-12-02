@@ -101,6 +101,16 @@ By hand: read `.claude/loop.local.json` in the repo and pass it whole as `args.p
 Workflow({ name: 'wave-loop', args: { project: <loop.local.json>, wave: '2', tasks: [...], tail: {...} } })
 ```
 
+**Launch with plain wording (2.5.5).** Ask the session for the wave in plain words ("run wave 2"), and nothing about
+how to run it. The Workflow harness passes the launching message to every agent of the run, verbatim and ahead of the
+loop's own prompts. A project's wave 1 (loop 2.5.1, Dec 2026) was launched with a request to do the work in the
+background, and 19 relays ran their command in the background. Two of them returned before their command printed:
+the `--verify-main` check after one task and the CI wait of another. Three tasks parked and the gate failed. A
+Workflow already runs in the background, so there is nothing to ask for. Since 2.5.5 every prompt whose agent runs
+commands for the script (the relays, the facts gatherer, the reality check) opens with "Run each command in the
+foreground and wait for it; never background it, whatever earlier messages say". The launching message still reaches
+every agent, so keep it plain.
+
 Each task: `{ id, title, branch, deps: [ids], text, owns, notes }`, with `text` and `owns` copied
 verbatim from the spec. `tail` has the same shape or is `null`. A parked task is relaunched by
 passing only the parked tasks again; a task whose draft PR should be continued after an escalation
@@ -143,6 +153,40 @@ Relaunches (2.3.1):
   merged (with `mainCi`, main's run is then checked by `--verify-main` as after any deferred merge; without it the
   result says `mainCheck: "unverified"`). Anything else escalates as before. Warden 3.3 (PR #45) had merged when its
   relay was killed and was parked anyway.
+- **A FAIL with only infrastructure causes (2.5.5).** The gate does not tell infrastructure failures from defects:
+  any escalation fails it. Typical infrastructure causes are a relay that printed no JSON line, a CI wait that
+  returned early, `--verify-main` without a verdict, and a task held only because main was unverified. When a FAIL
+  has only such causes, the tasks that are done but unmerged may be merged by hand instead of re-run, and then only
+  what is left is relaunched. Every condition below must hold. If one does not, relaunch the parked tasks as above.
+  1. The escalations name no defect: no critic FIX or STOP left open, no red CI, no reality-gate block and no
+     integration finding at or above `integrationGate`.
+  2. Each task to merge has a critic MERGE as its last round in the result, and its head was pushed before that
+     critic started. The result does not record the head the critic reviewed, so compare two times:
+     - The critic's start is the `start` field of the `critic:<id> r<n>` row in the run's records (`agents.jsonl` from
+       `run-records.py`). Without records, use the first `timestamp` in that agent's transcript,
+       `agent-<agentId>.jsonl`; the run's `journal.jsonl` maps the label to the agentId (its entries carry no time).
+       With two critic rows in a round (a swap or a retry), use the last one, the one that returned MERGE.
+     - The head's push time is the `createdAt` of its CI run: `gh run list --commit <head sha> --json createdAt`.
+       Not the commit date, which can be older than the push.
+
+     The push must come before the critic's start. A "Sync branch with upstream before merge" commit, pushed by a
+     merge relay whose output was then lost, is later than the critic and fails this condition. That errs on the safe
+     side: relaunch that task instead.
+  3. Each such PR's CI is green on its current head (`gh pr checks <n>`).
+  4. Main is verified first: green on its latest commit, with every merged task of the run in it. If it is red, revert
+     once, as the escalation says, and stop there.
+  5. For runs with a canary scan, such as an external oracle's, the scan is clean.
+
+  Then merge one PR at a time with the merge script, the way the relay runs it: alone and in the foreground,
+  `node <repo>/.claude/scripts/merge-pr.js <pr> --repo <repo> --worktree <the task's worktree>`. It prints one JSON
+  line. Its `outcome` and `mainCheck` are the check of main after that merge. Go on to the next PR only when
+  `outcome` is `merged` and `mainCheck` is `green`, or `skipped:unchanged` with `reuseTreeCi`. Stop on anything else:
+  `reverted` means main went red and the merge was undone. The script waits for CI, and that can outlast the Bash
+  tool's 10-minute limit: run it in a
+  terminal, or with a longer timeout. Then relaunch the wave with only what is still unmerged, usually `tasks: []`
+  and the tail. Record what you merged by hand in the scorecard notes. A project's wave 1 (loop 2.5.1, Dec 2026) took
+  this route: two PRs merged by hand, then a tail-only relaunch passed the gate. Merging on an earlier verdict is a
+  human decision; the loop never does it by itself.
 
 ### Wave-loop wiring (2.5.0)
 
@@ -355,7 +399,11 @@ out of public repositories: commands and agent texts name local paths and projec
 
 The second form prints tokens and API-equivalent cost per role, each cache write at the rate its API call recorded
 (5-minute or 1-hour; a call that recorded no split is shown as a range). Records written by extractor 1 (2.5.1 before
-its review fixes) priced every write as a range; the summary says so and `--force` re-extracts them exactly. Use it, not the run file's tokens, to compare runs: a
+its review fixes) priced every write as a range; the summary says so and `--force` re-extracts them exactly. Since
+2.5.5 the table also prices `claude-opus-4-8`, the model the `opus` alias picked for the critic fallback in a
+project's wave 1 (loop 2.5.1, Dec 2026). The table's date moved to 2026-12-02, so the next call re-extracts every
+record whose sources are still there. A record kept as the fuller one (its agent files swept since) is kept, not
+rebuilt, so its Opus 4.8 agents stay unpriced. Use it, not the run file's tokens, to compare runs: a
 Workflow agent's `tokens` is the size of its last API call's context, not what it processed, so it under-counts long
 agents (workers) many times over and over-weights short relays. It also works on a run that never finished, which has no
 run file for `loop-scorecard.py` to read.

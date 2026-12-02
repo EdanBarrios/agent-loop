@@ -300,6 +300,9 @@ export function prepare(ref, opts) {
     cpSync(join(BENCH_ROOT, from), join(out, 'bench', to), { dereference: true });
   }
   chmodSync(join(out, 'bench', 'bin', 'gh'), 0o755);
+  // The copies are ES modules, as in the checkout, whose package.json says so; without one here, Node before 22.7 reads
+  // them as CommonJS and fails on `import`.
+  writeFileSync(join(out, 'bench', 'package.json'), '{ "type": "module" }\n');
   installHook(remote, state, realpathSync(join(out, 'bench', 'ci.js'))); // ci.js runs only when argv[1] is its real path
   mkdirSync(join(out, 'bin'), { recursive: true });
   symlinkSync(join('..', 'bench', 'bin', 'gh'), join(out, 'bin', 'gh'));

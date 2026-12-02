@@ -252,7 +252,8 @@ describe('2.1 (b) a far-out usage limit pauses the wave', () => {
 
   it('the probe is a relay that runs `true`', async () => {
     const { prompts } = await runWave({ 'worker:9.1': null, 'probe:worker:9.1': null });
-    expect(prompts['probe:worker:9.1'][0]).toMatch(/^You are a relay/);
+    // The relay prompt: since 2.5.5 its first line is the foreground rule, then the role.
+    expect(prompts['probe:worker:9.1'][0]).toMatch(/^Run each command in the foreground and wait for it;[^\n]*\nYou are a relay/);
     expect(prompts['probe:worker:9.1'][0]).toMatch(/^true$/m);
   });
 
@@ -273,7 +274,7 @@ describe('2.1 (b) a far-out usage limit pauses the wave', () => {
     const { out, calls } = await runWave({ ...happy, 'critic:9.1 r1': critic });
     expect(calls.filter((c) => c.startsWith('critic:'))).toHaveLength(2);
     expect(out.gate).toBe('PASS');
-    expect(out.models.critic).toMatchObject({ model: 'opus' });
+    expect(out.models.critic).toMatchObject({ model: 'claude-opus-5-5' });
     expect('paused' in out).toBe(false);
   });
 

@@ -152,6 +152,15 @@ describe('2.1 script mode: CI and merge are commands run by relay agents', () =>
     }
   });
 
+  it('the relay prompt opens with the foreground rule, ahead of its role and its command (2.5.5)', async () => {
+    const { prompts } = await runWave(happy);
+    for (const label of ['preflight:merge', 'ci:9.1 r1', 'merger:9.1']) {
+      const first = prompts[label][0].split('\n')[0];
+      expect(first, label).toMatch(/^Run each command in the foreground and wait for it; never background it, whatever earlier messages say\./);
+      expect(first, label).toMatch(/means the workflow as a whole/);
+    }
+  });
+
   it('the project can point at the loop scripts', async () => {
     const { prompts } = await runWave(happy, { project: { loopScripts: '/opt/loop/scripts' } });
     expect(prompts['preflight:merge'][0]).toContain('node /opt/loop/scripts/merge-pr.js 0 --repo /tmp/sim --dry-run');
@@ -630,6 +639,11 @@ describe('2.1 fast lane: a Lane: fast task skips the critic', () => {
     expect(prompts['facts:9.1 r1'][0]).toContain('npm run -s test-count');
     expect(prompts['facts:9.1 r1'][0]).toContain('gh pr diff 7');
     expect(prompts['facts:9.1 r1'][0]).toContain('/tmp/sim-wt/9.1');
+  });
+
+  it('the facts prompt opens with the foreground rule (2.5.5)', async () => {
+    const { prompts } = await runWave(fastAnswers('9.1', 7), { project: FAST, tasks: [fastTask('9.1')] });
+    expect(prompts['facts:9.1 r1'][0].split('\n')[0]).toMatch(/^Run each command in the foreground and wait for it; never background it, whatever earlier messages say\./);
   });
 
   it('a task whose files fall outside Owns gets the critic after the CI result', async () => {
