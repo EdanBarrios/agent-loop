@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -171,6 +171,16 @@ describe('run-records extract', () => {
     expect(md).toMatch(/\| worker \| 1 \| 2 \| 10 \| 1,000 \| 11,000 \| 300 \| 1 \| 0\.01 \| 100\.0% \|/);
     expect(md).toContain('1 agent(s) used a model with no price in the table');
   });
+
+  it('keeps a cut-short run whose agent file was swept, and does not report it again as its session grows', async () => {
+    rmSync(join(sess, 'subagents', 'workflows', UNFINISHED, 'agent-b1.jsonl'));
+    expect(JSON.parse(await records(['--out', out, '--projects', projects]))).toMatchObject({ extracted: 0, keptFuller: 1, unchanged: 1 });
+    appendFileSync(join(proj, 'sess1.jsonl'), jsonl([
+      { type: 'user', timestamp: '2026-12-01T13:00:00.000Z', message: { role: 'user', content: 'later still' } },
+    ]));
+    expect(JSON.parse(await records(['--out', out, '--projects', projects]))).toMatchObject({ extracted: 0, keptFuller: 0, unchanged: 2 });
+    expect(JSON.parse(readFileSync(join(out, 'demo', UNFINISHED, 'manifest.json'), 'utf8')).agents).toBe(1);
+  });
 });
 
 describe('run-records usage', () => {
@@ -324,5 +334,32 @@ describe('run-records pricing, redaction and bad input', () => {
     const md = await records(['--summary', d]);
     expect(md).toContain('| 1.00 to 2.00 |');
     expect(md).toContain('1 agent(s) come from records written by extractor 1');
+  });
+
+  // Runs after the --force above: E3's record has one agent (z1) and z2 is gone.
+  it.skipIf(process.getuid?.() === 0)('marks a kept record by replacing its manifest, and warns instead of stopping when it cannot', async () => {
+    const src = join(sessB, 'subagents', 'workflows', E3);
+    const dest = join(out2, 'edge', E3);
+    const manifest = join(dest, 'manifest.json');
+    const extract = () => run('python3', ['-I', script, '--out', out2, '--projects', projects2]);
+    rmSync(join(src, 'agent-z1.jsonl'));
+    // A manifest file that cannot be opened for writing: only a write in place fails on it, a rename does not.
+    chmodSync(manifest, 0o444);
+    let r = await extract();
+    expect(JSON.parse(r.stdout)).toMatchObject({ extracted: 0, keptFuller: 1 });
+    expect(r.stderr).not.toContain('could not mark');
+    expect(JSON.parse(await records(['--out', out2, '--projects', projects2]))).toMatchObject({ keptFuller: 0, unchanged: 3 });
+    // A records directory that cannot be written: the run is still kept, with a warning, and the extraction goes on.
+    chmodSync(dest, 0o555);
+    try {
+      appendFileSync(join(src, 'journal.jsonl'), jsonl([{ type: 'note' }]));
+      r = await extract();
+    } finally {
+      chmodSync(dest, 0o755);
+    }
+    expect(JSON.parse(r.stdout)).toMatchObject({ extracted: 0, keptFuller: 1, unchanged: 2 });
+    expect(r.stderr).toContain('could not mark');
+    expect(JSON.parse(readFileSync(manifest, 'utf8')).agents).toBe(1);
+    expect(readdirSync(dest).filter((n) => n.includes('.tmp-'))).toEqual([]);
   });
 });
