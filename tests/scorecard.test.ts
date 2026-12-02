@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -427,5 +427,130 @@ describe('loop-scorecard.py: intervals and pools', { timeout: 120_000 }, () => {
     expect(row(single, '## Checklist failures', '3')).toEqual(['3', '1', '3']);
     const none = await scorecard(['1', '2026-11-25', fixture('scorecard-v2-decisions.json')]);
     expect(none).not.toContain('## Checklist failures');
+  });
+});
+
+// --records (2.5.2): the Cost section from run-records.py's agent records, matched to the output file by run id.
+describe('loop-scorecard.py --records', { timeout: 120_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scorecard-records-'));
+  const RID = 'wf_abcd1234-0aa';
+  const output = join(dir, `${RID}.json`);
+  copyFileSync(fixture('scorecard-v2-mismatch.json'), output); // one task, 1.1, merged
+  const agent = (role: string, task: string | null, calls: number, cost: unknown) =>
+    JSON.stringify({ role, task, calls, cost });
+  const writeRun = (root: string, rid: string, lines: string[], manifestId?: string) => {
+    const d = join(root, 'demo', rid);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'agents.jsonl'), lines.join('\n') + '\n');
+    if (manifestId) writeFileSync(join(d, 'manifest.json'), JSON.stringify({ runId: manifestId }));
+    return d;
+  };
+  const root = join(dir, 'runs');
+  writeRun(root, RID, [
+    agent('worker', '1.1', 10, { low: 2, high: 2 }),
+    agent('critic', '1.1', 4, { low: 1.5, high: 1.5 }),
+    agent('merger', '1.1', 2, { low: 0.01, high: 0.01 }),
+    agent('integration', null, 3, { low: 0.5, high: 0.5 }),
+    agent('critic', '1.1', 3, null),
+  ]);
+
+  it('adds dollars per role and per task, cost per merged task and a Total cost signal', async () => {
+    const md = await scorecard(['1', '2026-12-01', output, '--records', root]);
+    expect(md).toContain(`From the run records of ${RID}`);
+    expect(row(md, '## Cost', 'worker')).toEqual(['worker', '1', '10', '$2.00', '50%']);
+    expect(row(md, '## Cost', '**Total**')).toEqual(['**Total**', '4', '19', '$4.01', '100%']);
+    expect(row(md, '## Cost', '1.1')).toEqual(['1.1', '3', '$3.51', 'yes']);
+    expect(row(md, '## Cost', '(no task: preflight, integration, other)')?.[2]).toBe('$0.50');
+    expect(md).toContain('- Cost per merged task: $4.01 (1 merged)');
+    expect(md).toContain('- Not priced: 1 agent(s) on a model with no price');
+    expect(md).toContain('- Total tokens:'); // wave-args.js still reads this line
+  });
+
+  it('reads one run directory directly, extractor-1 cost fields, and shows a range', async () => {
+    const single = writeRun(join(dir, 'other'), 'renamed', [
+      agent('worker', '1.1', 1, { cache5m: 1, cache1h: 1.5 }),
+    ]);
+    const md = await scorecard(['1', '2026-12-01', output, '--records', single]);
+    expect(row(md, '## Cost', 'worker')?.[3]).toBe('$1.00 to $1.50');
+    expect(md).toContain('- Total cost: $1.00 to $1.50 (run records)');
+  });
+
+  it('says what is not priced without records, or when the run is not in the records', async () => {
+    const none = await scorecard(['1', '2026-12-01', output]);
+    expect(none).toContain('- Total cost: not priced (no --records given)');
+    const empty = join(dir, 'empty');
+    mkdirSync(empty);
+    const missing = await scorecard(['1', '2026-12-01', output, '--records', empty]);
+    expect(missing).toContain(`No run records found for ${RID}.`);
+    expect(missing).toContain('- Total cost: not priced (no run records found)');
+  });
+
+  it('refuses --records with --pool and with --timings', async () => {
+    for (const mode of ['--pool', '--timings']) {
+      const err = await run('python3', ['-I', script, mode, output, '--records', root]).catch((e) => e);
+      expect(err.code, mode).toBe(1);
+      expect(String(err.stderr), mode).toContain('does not work with --pool or --timings');
+    }
+  });
+
+  it('says not priced when no agent has a priced model', async () => {
+    const r = join(dir, 'unpriced-root');
+    writeRun(r, RID, [agent('worker', '1.1', 5, null)]);
+    const md = await scorecard(['1', '2026-12-01', output, '--records', r]);
+    expect(md).toContain('- Total cost: not priced (no agent in the run records has a priced model)');
+    expect(row(md, '## Cost', '**Total**')?.[4]).toBe('n/a');
+    expect(md).not.toContain('- Cost per');
+    // A boolean is not a cost or a call count.
+    writeRun(r, RID, [agent('worker', '1.1', true as unknown as number, { low: true, high: true })]);
+    const bools = await scorecard(['1', '2026-12-01', output, '--records', r]);
+    expect(bools).toContain('- Total cost: not priced (no agent in the run records has a priced model)');
+  });
+
+  it('notes unpriced agents in the Total cost signal', async () => {
+    const md = await scorecard(['1', '2026-12-01', output, '--records', root]);
+    expect(md).toContain('- Total cost: $4.01 (run records; 1 agent(s) unpriced, left out)');
+  });
+});
+
+describe('loop-scorecard.py --records with result files saved under other names', { timeout: 120_000 }, () => {
+  it('pairs one run directory per result file, in order', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scorecard-pair-'));
+    const outs = ['first-run.json', 'relaunch.json'].map((n) => {
+      const p = join(dir, n);
+      copyFileSync(fixture('scorecard-v2-mismatch.json'), p);
+      return p;
+    });
+    const runDirs = [['wf_aaaa0000-001', 1], ['wf_bbbb0000-002', 2]].map(([rid, usd]) => {
+      const d = join(dir, 'runs', 'demo', String(rid));
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'agents.jsonl'), JSON.stringify({ role: 'worker', task: '1.1', calls: 1, cost: { low: usd, high: usd } }) + '\n');
+      return d;
+    });
+    const md = await scorecard(['1', '2026-12-01', ...outs, '--records', runDirs[0], '--records', runDirs[1]]);
+    expect(md).toContain('From the run records of wf_aaaa0000-001, wf_bbbb0000-002');
+    expect(md).toContain('- Total cost: $3.00 (run records)');
+  });
+
+  it('prefers a match by run id, in a run directory or a records root, and never uses a run twice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scorecard-match-'));
+    const named = join(dir, 'wf_aaaa0000-001.json');
+    const other = join(dir, 'other.json');
+    for (const p of [named, other]) copyFileSync(fixture('scorecard-v2-mismatch.json'), p);
+    const mk = (root: string, rid: string, usd: number) => {
+      const d = join(root, 'demo', rid);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'agents.jsonl'), JSON.stringify({ role: 'worker', task: '1.1', calls: 1, cost: { low: usd, high: usd } }) + '\n');
+      return d;
+    };
+    const a = mk(join(dir, 'r'), 'wf_aaaa0000-001', 1);
+    const x = mk(join(dir, 'r'), 'wf_xxxx0000-009', 100);
+    // Out of order with one named file: the named run is matched by id and not used again; the other file is missing.
+    const md = await scorecard(['1', '2026-12-01', named, other, '--records', x, '--records', a]);
+    expect(md).toContain('From the run records of wf_aaaa0000-001 (');
+    expect(md).toContain('- Total cost: $1.00 (run records; 1 run(s) missing)');
+    // A records root holding the named run beats an unrelated run directory.
+    const md2 = await scorecard(['1', '2026-12-01', named, '--records', join(dir, 'r'), '--records', x]);
+    expect(md2).toContain('From the run records of wf_aaaa0000-001 (');
+    expect(md2).toContain('- Total cost: $1.00 (run records)');
   });
 });

@@ -56,6 +56,45 @@ describe('block-secrets pattern', () => {
   });
 });
 
+// The commit-on-main rule: blocks a commit or push that names main, not a later command on the same line.
+// Samples are built at run time so the rule does not block the command that writes this file.
+describe('block-commit-on-main pattern', () => {
+  const text = readFileSync(join(root, 'claude', 'hookify.block-commit-on-main.local.md'), 'utf8');
+  const pattern = new RegExp(/^pattern:\s*(.+)$/m.exec(text)![1]);
+  const g = (verb: string, rest: string) => ['git', verb, rest].join(' ');
+  const M = ['ma', 'in'].join('');
+
+  it.each([
+    ['a push to main', g('push', `origin ${M}`)],
+    ['a push to HEAD:main', g('push', `-u origin HEAD:${M}`)],
+    ['a push to main after another command', `npm test && ${g('push', `origin ${M}`)}`],
+    ['a commit that names main', g('commit', `-m "wip" ${M}`)],
+    ['a push to main with a redirection before the refspec', g('push', `2>&1 origin ${M}`)],
+    ['a push to HEAD:main with &> before the refspec', g('push', `-q &>/dev/null origin HEAD:${M}`)],
+  ])('blocks %s', (_name, cmd) => {
+    expect(pattern.test(cmd)).toBe(true);
+  });
+
+  it.each([
+    ['a branch push chained with a PR to main', `${g('push', '-q -u origin feat/x')} 2>&1 | tail -2; gh pr create --base ${M}`],
+    ['a branch push then a PR with &&', `${g('push', 'origin feat/x')} && gh pr create --base ${M} --head feat/x`],
+    ['a sync merge commit', g('commit', `-m "Merge origin/${M} into feat/x"`)],
+    ['a branch push after a sync', `git merge origin/${M} && ${g('push', 'origin feat/x')}`],
+  ])('allows %s', (_name, cmd) => {
+    expect(pattern.test(cmd)).toBe(false);
+  });
+
+  // The rule runs on every Bash command: long runs of redirection characters must not backtrack.
+  it.each([
+    ['a run of >&>', `${g('push', 'origin feat/x ')}${'>&>'.repeat(200)} log`],
+    ['100 KB of >&', `${g('push', 'origin feat/x ')}${'>&'.repeat(50_000)}`],
+  ])('answers quickly on %s', (_name, cmd) => {
+    const t0 = performance.now();
+    expect(pattern.test(cmd)).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+});
+
 // The credential rule: a single-line pattern that is a valid JavaScript regular expression with no inline flags
 // (claude/lib/merge.test.ts reads every rule that way). Ten sample commands: five that read credentials, five that do not.
 describe('block-credential-reads pattern', () => {
