@@ -50,7 +50,7 @@ medium finding of both.
 --records <dir> (2.5.2): the run records `scripts/run-records.py` wrote for these runs: each run's directory
 (<records>/<project>/<run id>, holding agents.jsonl), one per output file in the same order, or the records root,
 searched as <root>/*/<run id>/ when the output files are named by run id (wf_*.json). The scorecard then adds a Cost section (API-equivalent dollars per role and per task, cost per merged
-task) and a Total cost signal. Use it: the Tokens column is each agent's last context size as the Workflow reports it,
+task, cost per started task) and a Total cost signal. Use it: the Tokens column is each agent's last context size as the Workflow reports it,
 not what the agent processed, so it is no measure of what a wave spent.
 
 `loopVersion` (wave-loop 2.2.0 and later) prints on the Date line; a run without it raises a LOOP VERSION flag,
@@ -289,33 +289,45 @@ def role_rows(agents, models):
 
 def find_records(paths, record_dirs):
     """Agent records from run-records.py for the given output files: (agents, run ids found, run ids not found).
-    A directory holding agents.jsonl is one run, matched by its folder name or manifest runId, or else paired with the
-    output files in order when there is one run directory per output file; any other directory is a records root
-    searched as <root>/*/<run id>/."""
+    A directory holding agents.jsonl is one run, matched by its folder name or manifest runId; any other directory is a
+    records root searched as <root>/*/<run id>/ (a project folder before unknown/). Only when no run directory matches
+    any output file by id, and there is one run directory per output file, are they paired in order. A run directory
+    is used for one output file at most."""
     agents, found, missing = [], [], []
     runs = [d for d in (os.path.expanduser(x) for x in record_dirs) if os.path.isfile(os.path.join(d, "agents.jsonl"))]
     roots = [os.path.expanduser(x) for x in record_dirs if os.path.expanduser(x) not in runs]
 
     def run_id_of(d):
+        name = os.path.basename(os.path.normpath(d))
         try:
             with open(os.path.join(d, "manifest.json"), encoding="utf-8") as f:
-                return json.load(f).get("runId") or os.path.basename(os.path.normpath(d))
+                rid = json.load(f).get("runId")
+            return rid if isinstance(rid, str) and rid else name
         except (OSError, ValueError, AttributeError):
-            return os.path.basename(os.path.normpath(d))
+            return name
 
-    for i, p in enumerate(paths):
+    ids = []
+    for p in paths:
         rid = os.path.basename(p)
-        rid = rid[:-5] if rid.endswith(".json") else rid
-        hit = next((d for d in runs if run_id_of(d) == rid), None)
-        if hit is None and len(runs) == len(paths):
-            hit = runs[i]
-            rid = run_id_of(hit)
-        if hit is None:
+        ids.append(rid[:-5] if rid.endswith(".json") else rid)
+    hits, used = [None] * len(paths), set()
+    for i, rid in enumerate(ids):
+        hits[i] = next((d for d in runs if d not in used and run_id_of(d) == rid), None)
+        if hits[i] is None:
             for root in roots:
-                cands = sorted(glob.glob(os.path.join(root, "*", rid, "agents.jsonl")))
+                cands = sorted(glob.glob(os.path.join(root, "*", rid, "agents.jsonl")),
+                               key=lambda c: (os.path.basename(os.path.dirname(os.path.dirname(c))) == "unknown", c))
                 if cands:
-                    hit = os.path.dirname(cands[0])
+                    hits[i] = os.path.dirname(cands[0])
                     break
+        if hits[i] is not None:
+            used.add(hits[i])
+    if not any(d in used for d in runs) and len(runs) == len(paths):
+        for i in range(len(paths)):
+            if hits[i] is None:
+                hits[i] = runs[i]
+                ids[i] = run_id_of(runs[i])
+    for rid, hit in zip(ids, hits):
         if hit is None:
             missing.append(rid)
             continue
@@ -337,11 +349,15 @@ def agent_cost(a):
     c = a.get("cost")
     if not isinstance(c, dict):
         return None
-    low = c.get("low", c.get("cache5m"))
-    high = c.get("high", c.get("cache1h"))
-    if low is None:
+    try:
+        low = float(c.get("low", c.get("cache5m")))
+        high = c.get("high", c.get("cache1h"))
+        high = float(high) if high is not None else low
+    except (TypeError, ValueError):
         return None
-    return float(low), float(high if high is not None else low)
+    if not (math.isfinite(low) and math.isfinite(high)) or low < 0:
+        return None
+    return low, max(low, high)
 
 
 def money(low, high):
@@ -350,7 +366,7 @@ def money(low, high):
 
 def cost_section(records, rows):
     """The Cost section and the Total cost signal from find_records' result, or a pointer when none was given."""
-    if records is None:
+    if records is None:  # no --records given
         return (["Not priced: run `scripts/run-records.py`, then pass `--records <records dir>` to add what the wave cost."],
                 "- Total cost: not priced (no --records given)")
     agents, found, missing = records
@@ -367,16 +383,17 @@ def cost_section(records, rows):
             if a.get("calls"):
                 unpriced += 1
             continue
-        role = a.get("role") or "?"
-        task = a.get("task") if a.get("task") in task_ids else None
+        role = str(a.get("role") or "?")
+        task = a.get("task") if isinstance(a.get("task"), str) and a.get("task") in task_ids else None
+        calls = a.get("calls") if isinstance(a.get("calls"), int) else 0
         for key, table in ((role, by_role), (task, by_task)):
             r = table.setdefault(key, [0, 0, 0.0, 0.0])
             r[0] += 1
-            r[1] += a.get("calls") or 0
+            r[1] += calls
             r[2] += c[0]
             r[3] += c[1]
         tot[0] += 1
-        tot[1] += a.get("calls") or 0
+        tot[1] += calls
         tot[2] += c[0]
         tot[3] += c[1]
     lines.append(f"From the run records of {', '.join(found)} (`scripts/run-records.py`): API-equivalent dollars, each cache "
@@ -386,8 +403,8 @@ def cost_section(records, rows):
     lines.append("| --- | --- | --- | --- | --- |")
     share = lambda x: f"{100 * x / tot[2]:.0f}%" if tot[2] else "n/a"
     for role, r in sorted(by_role.items(), key=lambda kv: -kv[1][2]):
-        lines.append(f"| {role} | {r[0]} | {r[1]:,} | {money(r[2], r[3])} | {share(r[2])} |")
-    lines.append(f"| **Total** | {tot[0]} | {tot[1]:,} | {money(tot[2], tot[3])} | 100% |")
+        lines.append(f"| {cell(role)} | {r[0]} | {r[1]:,} | {money(r[2], r[3])} | {share(r[2])} |")
+    lines.append(f"| **Total** | {tot[0]} | {tot[1]:,} | {money(tot[2], tot[3])} | {'100%' if tot[2] else 'n/a'} |")
     lines.append("")
     lines.append("| Task | Agents | Cost | Merged |")
     lines.append("| --- | --- | --- | --- |")
@@ -409,8 +426,11 @@ def cost_section(records, rows):
         lines.append(f"- Not priced: {unpriced} agent(s) on a model with no price; their cost is left out.")
     if missing:
         lines.append("- No run records for: " + ", ".join(missing) + "; the cost covers the other runs only.")
-    signal = f"- Total cost: {money(tot[2], tot[3])} (run records" + (f"; {len(missing)} run(s) missing)" if missing else ")")
-    return lines, signal
+    if not tot[0]:
+        return lines, "- Total cost: not priced (no agent in the run records has a priced model)"
+    notes = [f"{unpriced} agent(s) unpriced, left out" if unpriced else "", f"{len(missing)} run(s) missing" if missing else ""]
+    notes = "; ".join(n for n in notes if n)
+    return lines, f"- Total cost: {money(tot[2], tot[3])} (run records" + (f"; {notes})" if notes else ")")
 
 
 def ordered_roles(by_role):
@@ -1063,6 +1083,8 @@ def parse_args(argv):
                 sys.exit("--records needs a directory")
             records.append(d)
         elif a.startswith("--records="):
+            if not a[len("--records="):]:
+                sys.exit("--records needs a directory")
             records.append(a[len("--records="):])
         else:
             rest.append(a)

@@ -69,6 +69,8 @@ describe('block-commit-on-main pattern', () => {
     ['a push to HEAD:main', g('push', `-u origin HEAD:${M}`)],
     ['a push to main after another command', `npm test && ${g('push', `origin ${M}`)}`],
     ['a commit that names main', g('commit', `-m "wip" ${M}`)],
+    ['a push to main with a redirection before the refspec', g('push', `2>&1 origin ${M}`)],
+    ['a push to HEAD:main with &> before the refspec', g('push', `-q &>/dev/null origin HEAD:${M}`)],
   ])('blocks %s', (_name, cmd) => {
     expect(pattern.test(cmd)).toBe(true);
   });
