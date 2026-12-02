@@ -79,7 +79,8 @@ USAGE_EXTRA = ('cacheWrite1h', 'cacheWriteUnsplit')
 SECRETS = [
     re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)', re.S),
     re.compile(r'sk-ant-[A-Za-z0-9_\-]{8,}'),
-    re.compile(r'\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}'),
+    re.compile(r'\bsk-(?:proj|svcacct)-[A-Za-z0-9_\-]{20,}'),
+    re.compile(r'\bsk-[A-Za-z0-9]{32,}'),
     re.compile(r'\b[rs]k_(?:live|test)_[A-Za-z0-9]{10,}'),
     re.compile(r'\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}'),
     re.compile(r'\bgithub_pat_[A-Za-z0-9_]{20,}'),
@@ -88,9 +89,11 @@ SECRETS = [
     re.compile(r'\bsb_(?:secret|publishable)_[A-Za-z0-9_\-]{8,}'),
     re.compile(r'\bxox[abprs]-[A-Za-z0-9\-]{10,}'),
 ]
-# The password in any URL with userinfo; greedy to the last @ before the path, so a password holding @ goes whole.
-URL_PASSWORD = re.compile(r'\b([a-z][a-z0-9+.\-]*://[^:/\s@]*:)[^\s/]*@', re.I)
-BEARER = re.compile(r'\b(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}', re.I)
+# The password in any URL with userinfo, greedy to the last @ in the word, so a password holding @ or / goes whole.
+# Not when what follows the colon is a port (digits, then a path, query, quote or the end): http://host:8080/a@b.
+URL_PASSWORD = re.compile(r'\b([a-z][a-z0-9+.\-]*://[^:/\s@]*:)(?!\d+(?:[/?#\s"\'\]]|$))[^\s]*@', re.I)
+# A bearer token holds a digit; "bearer authentication" in prose does not.
+BEARER = re.compile(r'\b(bearer\s+)(?=[A-Za-z._~+/=\-]*[0-9])[A-Za-z0-9._~+/=\-]{12,}', re.I)
 
 
 def redact(s):

@@ -188,9 +188,18 @@ describe('run-records pricing, redaction and bad input', () => {
     stripe: `STRIPE=sk_live_${'Z'.repeat(24)}`,
     passwordWithAt: 'psql postgres://u:pa@sstail@db.example/app',
     openai: `OPENAI_API_KEY=sk-proj-${'Q'.repeat(30)}`,
-    pem: '-----BEGIN RSA PRIVATE KEY-----\nMIIsecretbody\n-----END RSA PRIVATE KEY-----',
+    // Built at run time so a secret scanner does not flag the fixture.
+    pem: ['-----BEGIN RSA ', 'PRIVATE KEY-----\nMIIsecretbody\n-----END RSA ', 'PRIVATE KEY-----'].join(''),
+    passwordWithSlash: 'psql postgres://u:slashpw/tail@db.example/app',
   };
-  const MARKERS = ['hunter2secret', 'opaqueBearerValue123', 'webpass99', 'Z'.repeat(24), 'sstail', 'Q'.repeat(30), 'MIIsecretbody', 'ghp_'];
+  const MARKERS = ['slashpw', 'hunter2secret', 'opaqueBearerValue123', 'webpass99', 'Z'.repeat(24), 'sstail', 'Q'.repeat(30), 'MIIsecretbody', 'ghp_'];
+  const KEEP = [
+    'curl http://host:8080/path@x',
+    'curl http://localhost:3000?email=a@b.com',
+    'npm view https://registry.example:4873/pkg@1.2.3',
+    'echo uses bearer authentication for the API',
+    'pip install sk-learn-is-a-python-package-name-here',
+  ];
   const hashes = (dir: string): Record<string, string> => {
     const h: Record<string, string> = {};
     for (const name of readdirSync(dir, { recursive: true }) as string[]) {
@@ -224,6 +233,9 @@ describe('run-records pricing, redaction and bad input', () => {
         null,
         { type: 'assistant', timestamp: '2026-12-01T10:00:03.000Z', message: { id: 'ok', model: 'claude-sonnet-5-5', usage: usage(0, 0, 0, 0),
           content: [{ type: 'tool_use', id: 'tu-ok', name: 'Bash', input: { command: 'ls -la /tmp/work' } }] } },
+        // Not secrets: these must come through unchanged.
+        ...KEEP.map((c, i) => ({ type: 'assistant', timestamp: '2026-12-01T10:00:04.000Z', message: { id: `k${i}`, model: 'claude-sonnet-5-5',
+          usage: usage(0, 0, 0, 0), content: [{ type: 'tool_use', id: `tk${i}`, name: 'Bash', input: { command: c } }] } })),
       ] },
       x2: { label: 'critic:1.1 r1', records: [
         { type: 'assistant', timestamp: '2026-12-01T10:01:00.000Z', message: { id: 'p2', model: 'claude-sonnet-5-5', usage: split(0, 1_000_000), content: [] } },
@@ -267,6 +279,7 @@ describe('run-records pricing, redaction and bad input', () => {
     const text = allText(out2);
     for (const m of MARKERS) expect(text, m).not.toContain(m);
     expect(text).toContain('ls -la /tmp/work');
+    for (const k of KEEP) expect(text, k).toContain(k);
     expect(text).toContain('redis://:[REDACTED]@cache.example');
     expect(text).toContain('postgres://u:[REDACTED]@db.example');
   });

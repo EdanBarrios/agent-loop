@@ -32,8 +32,9 @@ figure for those waves is reverts only.
 **About the token figures.** "Tokens" in these tables is what the Workflow runtime reports for each agent: the size of
 its last context window, not what it processed (a worker that reports 156K processed 3.1M, mostly cached). Priced
 from the agents' recorded usage with `scripts/run-records.py --summary` (loop 2.5.1), at API prices and with each cache
-write at the rate its call recorded (all were 5-minute writes), Warden's saved runs cost $297 for 69 tasks, $4.31 per
-task, and the v2.4 waves $130 for 21 tasks, $6.20 per task. By role: the critic 50% (Warden) and 36% (v2.4), the
+write at the rate its call recorded (all were 5-minute writes), Warden waves 1 to 4 cost $288 for their 72 tasks, $4.00
+per task ($297 with wave 5's spec review), and the v2.4 waves $130 for 21 tasks, $6.20 per task. By role, over all
+the saved runs: the critic 50% (Warden) and 36% (v2.4), the
 workers 28% and 35%, the spec-review adversary 10% and 17%, every relay together under 1%.
 
 ### Wave 4: nothing merged
@@ -85,7 +86,7 @@ never changed under a running wave.
 Pooled over waves 1 to 3 (5 runs, `loop-scorecard.py --pool`): worker first-pass MERGE 16/19, 84% (95% Wilson
 interval 62–94%); critic misses 0/13 merged tasks (0–23%), counting reverts and, new in 2.4, escaped defects: a fix
 commit after the wave that traces back to a line a task's PR added. `escaped.js` over 17 task PRs and 39 later
-commits found none. About 340K tokens per task.
+commits found none. About $5.50 per task at API prices (340K tokens).
 
 The refused merges in waves 1 and 2 had one cause: the merge relay ran `cd <repo> && node merge-pr.js`, and a
 permission rule matches only the bare command, so the permission system refused it. I merged those PRs by hand and
@@ -102,7 +103,7 @@ runners outlived a failed run. Those were fixed in a second round, and the sessi
 merge script itself stalled at launch. The [wave 4 scorecard](docs/agent-loop/2026-11-26-v24-wave-4-loop.md) is
 written by hand from the journals, without token totals, because neither run finished.
 
-**Before and after, read with care.** Warden waves 1 to 4 (loop 2.2–2.3): 75% first-pass (44/59), $2.10 to $6.40
+**Before and after, read with care.** Warden waves 1 to 4 (loop 2.2–2.3): 75% first-pass (44/59), $1.80 to $6.40
 per task at API prices, four relaunches in wave 3 alone. v2.4 waves 1 to 3: 84% (62–94%), about $5.50 per task, one wave
 with no human input. The intervals overlap, and the projects differ (a web app against this repository of scripts
 and tests), so this does not show the loop got better; it shows it did not get worse while gaining the checks. A
