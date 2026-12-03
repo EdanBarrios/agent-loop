@@ -57,7 +57,9 @@ not what the agent processed, so it is no measure of what a wave spent.
 because an older wave-loop ran and the sections it does not record read as empty, not as zero.
 
 Also read from the result when present: `decisions` (the decision ledger: accepted, asked, reversed, reversal
-rate) and `reality` (the reality gate's gaps). Both are optional, so v1 outputs still render.
+rate) and `reality` (the reality gate's gaps). Both are optional, so v1 outputs still render. From loop 2.5.9,
+`assumptions` ({ task, pr, line }: the cautious choices workers took on questions only a human can answer) are listed
+under "Assumptions to review"; a run without them lists none.
 
 Agent records: `model` is the model the agent ran on (served). `servedModel` overrides it and `requestedModel`
 sets what was requested for that agent; otherwise the request is `result.models[role].model`. A request given
@@ -216,10 +218,12 @@ def load(path):
 
 def merge_results(paths):
     """Merge several output files of one wave: agents accumulate, a task's later record replaces its earlier
-    one (rounds accumulate), escalations and reality gaps from every run are kept, decisions are keyed by id."""
-    result = {"gate": "?", "failCause": None, "models": {}, "tasks": {}, "escalations": [], "decisions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
+    one (rounds accumulate), escalations and reality gaps from every run are kept, decisions are keyed by id,
+    assumptions by task and line."""
+    result = {"gate": "?", "failCause": None, "models": {}, "tasks": {}, "escalations": [], "decisions": [], "assumptions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
     agents = []
     decisions = {}
+    assumptions = {}
     anon = 0
     for path in paths:
         r, a = load(path)
@@ -247,6 +251,9 @@ def merge_results(paths):
                 anon += 1
                 key = f"?{anon}"
             decisions[key] = d
+        for a in r.get("assumptions") or []:
+            if isinstance(a, dict):
+                assumptions[(a.get("task"), a.get("line"))] = a
         reality = r.get("reality")
         if reality is not None:
             result["reality"] = merge_reality(result["reality"], reality)
@@ -254,6 +261,7 @@ def merge_results(paths):
         if isinstance(integration, dict):
             result["integration"] = integration
     result["decisions"] = list(decisions.values())
+    result["assumptions"] = list(assumptions.values())
     return result, agents
 
 
@@ -822,6 +830,19 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None, reco
         out.append(f"- Envelope: {verdict}")
     else:
         out.append("Ledger: no decisions recorded.")
+    out.append("")
+    out.append("## Assumptions to review")
+    out.append("")
+    if result["assumptions"]:
+        out.append("Cautious choices workers took on questions only a human can answer (loop 2.5.9), each as")
+        out.append("`id | question for the human | cautious choice taken | how to change it later`. Each stands until a human answers it.")
+        out.append("")
+        for a in result["assumptions"]:
+            pr = a.get("pr")
+            where = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
+            out.append(f"- {a.get('task', '?')} ({where}): {str(a.get('line', '')).replace(chr(10), ' ')}")
+    else:
+        out.append("None recorded.")
     out.append("")
     out.append("## Reality gate")
     out.append("")

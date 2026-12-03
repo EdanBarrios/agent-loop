@@ -18,10 +18,11 @@
 // An open item with before <= this wave returns { gate: 'BLOCKED', blockedBy: [ids] } before any agent starts.
 // project.realityCheck: { command, readOnly: true, timeoutSec }: run after the machine gate through a small
 // haiku/low agent; a block gap (or a check that does not run cleanly) fails the gate with a reality_gap escalation.
-// Result: { project, wave, gate, models, state, tasks, escalations, reality, decisions, timings, loopVersion, findings,
-// integration }. findings: every critic finding as { task, round, severity, what, where }; integration: null when
+// Result: { project, wave, gate, models, state, tasks, escalations, reality, decisions, assumptions, timings, loopVersion,
+// findings, integration }. findings: every critic finding as { task, round, severity, what, where }; integration: null when
 // project.integrationReview is false, else { ran, baseSha, findings, summary, skipped?, error? }. reality is null when no
-// check is configured, else { ok, gaps, error? }; decisions are the workers' `id | choice | reason | reversible` lines.
+// check is configured, else { ok, gaps, error? }; decisions are the workers' `id | choice | reason | reversible` lines;
+// assumptions (2.5.9) are { task, pr, line } for each line of the workers' Assumptions: blocks.
 // timings[taskId] = { ciWaitMs, mergeMs, mainCheckMs } copied from the scripts' JSON lines, plus localCheckMs from the
 // worker's structured result (this script has no clock). tasks[id].merge.script.mainCheck is 'skipped:unchanged' when
 // the check on main was skipped because the merged tree is the tree CI checked.
@@ -51,6 +52,10 @@
 // the machine gate, one escalation per finding. (d) the preflight runs isolation.js once, in its own relay after the merge
 // dry run; result.isolation is its report, or null. (f) a merge result with outcome 'locked' is a wait: the merge relay is
 // run again, at most twice more, and the task is then parked naming the lock's holder.
+// v2.5.9: a choice outside the decision envelope stops a worker only when no cautious way forward exists (a choice inside
+// the envelope that leaves the human-only matter undecided). The worker takes it and records it under Assumptions: in the
+// PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block, and result.assumptions
+// lists every line for review after the wave.
 
 export const meta = {
   name: 'wave-loop',
@@ -734,12 +739,49 @@ function filesOutsideOwns(files, owns) {
   return (files || []).filter((f) => !patterns.some((p) => matchesPath(f, p)));
 }
 
-/** Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. */
-function decisionLines(decisions) {
-  const raw = Array.isArray(decisions) ? decisions : typeof decisions === 'string' ? decisions.split(/\r?\n/) : [];
+const DECISIONS_HEADING = /^decisions:?$/i;
+// 2.5.9: plain, as a markdown heading or in bold, however the worker wrote it.
+const ASSUMPTIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?assumptions:?(?:\*\*)?:?$/i;
+
+/** The lines of a PR body block (an array, or text split on newlines): trimmed, list markers, blanks and none removed. */
+function blockLines(lines) {
+  const raw = Array.isArray(lines) ? lines : typeof lines === 'string' ? lines.split(/\r?\n/) : [];
   return raw
     .map((l) => String(l).trim().replace(/^[-*]\s+/, ''))
-    .filter((l) => l !== '' && !/^decisions:?$/i.test(l) && !/^(none|n\/a)\.?$/i.test(l));
+    .filter((l) => l !== '' && !/^(none|n\/a)\.?$/i.test(l));
+}
+
+/**
+ * Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. 2.5.9: an
+ * `Assumptions:` block is not part of it. Its heading and the lines after it are skipped up to a `Decisions:` heading, so
+ * lines that run on from one block into the other (a PR body with no blank line between them) give only the decisions.
+ */
+function decisionLines(decisions) {
+  const out = [];
+  let inAssumptions = false;
+  for (const l of blockLines(decisions)) {
+    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
+    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
+    else if (!inAssumptions) out.push(l);
+  }
+  return out;
+}
+
+/**
+ * 2.5.9: Assumptions: lines of `id | question for the human | cautious choice taken | how to change it later`, the cautious
+ * choices a worker took on questions only a human can answer. Lines with an `Assumptions:` heading are taken from it up to a
+ * `Decisions:` heading; lines with none (a worker's assumptions array) are all taken. Readable or not, each line is kept.
+ */
+function assumptionLines(assumptions) {
+  const lines = blockLines(assumptions);
+  const out = [];
+  let inAssumptions = !lines.some((l) => ASSUMPTIONS_HEADING.test(l));
+  for (const l of lines) {
+    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
+    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
+    else if (inAssumptions) out.push(l);
+  }
+  return out;
 }
 
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
@@ -751,7 +793,8 @@ const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
 /**
  * Check the PR's Decisions lines against the envelope (claude/lib/envelope.js). A line carries no
  * category, cost or touches, so those are checked from what it does carry: it must be readable,
- * reversible, give a reason, and name no human-only category as a whole word.
+ * reversible, give a reason, and name no human-only category as a whole word. An Assumptions block is not checked here
+ * (2.5.9): its lines name a human-only matter by design, and the critic checks that each cautious choice decides none.
  * @returns {string|null} the first problem, or null
  */
 function decisionProblem(decisions) {
@@ -1011,7 +1054,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.8'
+const LOOP_VERSION = '2.5.9'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1128,6 +1171,7 @@ if (args.gates !== undefined) {
       escalations: [],
       reality: null,
       decisions: [],
+      assumptions: [],
       loopVersion: LOOP_VERSION, // chain-loop checks it on every wave result (loop 2.3.0)
       isolation: null,
     }
@@ -1155,10 +1199,14 @@ const SYNC_STEP = `Sync before pushing (always, so the PR can get a CI run): git
 
 // Task 4.2: what a worker may decide alone. The spec's End goal, Budget and Decision envelope sections are read by the
 // worker itself (scripts have no filesystem), so a project spec without them still works.
+// 2.5.9: in a project's wave 3 (loop 2.5.5, Dec 2026) a worker stopped for want of approved user-facing wording, which parked
+// its task and a dependent, though the spec allowed clearly marked placeholder strings. A choice outside the envelope now
+// stops a worker only when no cautious way forward exists; one it takes is listed under Assumptions: for a human to review.
 const AUTONOMY = `Autonomy: before starting, READ the sections 'End goal', 'Budget' and 'Decision envelope' of ${SPEC} if present (a spec without them still works: then decide only what the conventional default settles). They bound what you may decide yourself.
-Inside the envelope, decide: take the choice and do not ask. Outside it, stop and ask (status blocked, the question in questions, and the PR opened as a draft with what you have). A choice is inside the envelope only when all hold: it is reversible by one revert PR or one config edit; it costs nothing or is under the project's cost cap; it touches no project invariant and no fixed decision; it is not in a human-only category (spending money or raising a cap; creating, rotating or sharing a secret; accounts, quotas and vendor plans; legal or privacy wording; irreversible production steps; changing a fixed decision or invariant; plus any extra human-only categories the spec names).
+Inside the envelope, decide: take the choice and do not ask. Outside it, stop and ask only when no cautious way forward exists (status blocked, the question in questions, and the PR opened as a draft with what you have); when one exists, take it and keep working (see Cautious way forward below). A choice is inside the envelope only when all hold: it is reversible by one revert PR or one config edit; it costs nothing or is under the project's cost cap; it touches no project invariant and no fixed decision; it is not in a human-only category (spending money or raising a cap; creating, rotating or sharing a secret; accounts, quotas and vendor plans; legal or privacy wording; irreversible production steps; changing a fixed decision or invariant; plus any extra human-only categories the spec names).
 Write each decision in the PR body under \`Decisions:\`, one line per decision, exactly as: id | choice | reason | reversible (id is a short label such as D1; reversible is yes or no; no "|" inside a field). Return the same lines in the decisions array of your structured result. On a later round, add new lines to that block (gh pr edit) instead of replacing it.
-When you stop and ask, name the envelope rule the choice fell outside (reversible, cost, invariant or fixed decision, or the human-only category) in each question, so the escalation says why a human is needed.
+Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under \`Assumptions:\` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return the same lines in the assumptions array of your structured result (empty when there are none); on a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; or changes a fixed decision or invariant.
+When you stop and ask, name the envelope rule the choice fell outside (reversible, cost, invariant or fixed decision, or the human-only category) in each question, and why no cautious way forward exists, so the escalation says why a human is needed.
 A decision the critic has already failed once, whose replacement also fails, is not decided a third time: stop (status blocked) and ask, naming the decision id and that it failed twice.
 You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.`
 
@@ -1176,9 +1224,11 @@ const WORKER_SCHEMA = {
     localCheckMs: { type: 'integer' },
     checkOutputTail: { type: 'string' },
     decisions: { type: 'array', items: { type: 'string' } },
+    // 2.5.9: the PR body's Assumptions: lines, required like decisions so a worker never leaves them out by omission.
+    assumptions: { type: 'array', items: { type: 'string' } },
     questions: { type: 'array', items: { type: 'string' } },
   },
-  required: ['status', 'branch', 'worktree', 'filesChanged', 'checkCommand', 'checkExitCode', 'decisions', 'questions'],
+  required: ['status', 'branch', 'worktree', 'filesChanged', 'checkCommand', 'checkExitCode', 'decisions', 'assumptions', 'questions'],
 }
 
 // v2.3: every problem a reviewer sees goes here with a severity, so none is lost in free-text notes (wave 2 of Warden:
@@ -1325,7 +1375,7 @@ Order: (1) write the acceptance test exactly as specified and commit it first, c
       ? `run the quick check once in the worktree and keep the output. ${QUICK_RULE} ${CHECK_WAIT}`
       : `run ${CHECK_CMD} once in the worktree and keep the output (the slot wrapper waits for a free check slot on this machine, so the command can take up to 15 minutes: run it with the Bash tool's maximum timeout, and if the tool moves it to the background, wait for its completion notification and read its output file; never run a second copy; ${CHECK_WAIT});`
   } (4) commit in small steps; (5) ${SYNC_STEP} (6) git push -u origin ${t.branch} and open a PR with gh pr create titled "${t.id}: ${t.title}" whose body lists files changed, the exact test command and its output tail, a "Decisions" list for every default you took where the spec left a detail open, and open questions.
-Where the spec leaves a detail open, take the conventional default and list it under Decisions. Stop (status: blocked) if two readings of the spec would lead to materially different work or if a choice falls outside the envelope; then list the question and still open the PR as a draft with what you have.
+Where the spec leaves a detail open, take the conventional default and list it under Decisions. Stop (status: blocked) if two readings of the spec would lead to materially different work or if a choice falls outside the envelope and no cautious way forward exists; then list the question and still open the PR as a draft with what you have.
 ${TEST_EDITS_RULE}
 Return the structured result with worktree set to ${wtPath(t)}. Leave the branch pushed and the worktree in place; do not merge.`
 }
@@ -1371,7 +1421,7 @@ Steps: (1) make sure every change is committed; (2) ${
       ? `run the quick check once and wait for it to finish. ${QUICK_RULE} If the Bash tool moves it to the background, wait for its completion notification and read its output; you may not return while it runs;`
       : `run ${CHECK_CMD} once and wait for it to finish: with the slot wait it can take 15 minutes; use the Bash tool's maximum timeout, and if the tool moves it to the background, wait for its completion notification and read its output; you may not return while it runs;`
   } (3) if it fails, fix the cause inside the files you own and run it again, at most twice; (4) ${SYNC_STEP} Push, and if no PR exists open it with gh pr create titled "${t.id}: ${t.title}", its body listing files changed, the check command and output tail, Decisions and open questions.
-Return the structured result with the real exit code of the last check. Set status blocked for a genuine ambiguity in the spec or a choice outside the envelope, and for nothing else, never for a slow or unfinished check.`
+Return the structured result with the real exit code of the last check. Set status blocked for a genuine ambiguity in the spec or a choice outside the envelope with no cautious way forward, and for nothing else, never for a slow or unfinished check.`
 }
 
 async function finishIfUnfinished(t, w, ph, tag) {
@@ -1399,7 +1449,7 @@ function criticItems() {
     CRITIC_EXTRA.length
       ? `Each of the project's own critic checks, in order (one result for this item, with each check's result in the evidence; it fails if any listed check fails):\n${CRITIC_EXTRA.map((s, i) => `   7.${i + 1} ${s}`).join('\n')}`
       : `The project's own critic checks (criticChecks): the project defines none, so record n/a.`,
-    `Every entry in the PR body's \`Decisions:\` block (lines of the form id | choice | reason | reversible) is inside the decision envelope as the 'Decision envelope' section of ${SPEC} defines it: reversible by one revert PR or one config edit, within the cost cap, no project invariant or fixed decision touched, not in a human-only category. A decision outside the envelope is a FIX item. Record n/a when the PR took no decisions.`,
+    `Every entry in the PR body's \`Decisions:\` block (lines of the form id | choice | reason | reversible) is inside the decision envelope as the 'Decision envelope' section of ${SPEC} defines it: reversible by one revert PR or one config edit, within the cost cap, no project invariant or fixed decision touched, not in a human-only category. A decision outside the envelope is a FIX item. Every line of its \`Assumptions:\` block (id | question for the human | cautious choice taken | how to change it later: a cautious way forward the worker took on a question only a human can answer) is readable as those four fields, and its cautious choice is itself inside the envelope: it decides nothing human-only (a placeholder is clearly marked as one; nothing is spent, enabled, created, shared or changed that the question leaves to a human). An unreadable line, or a cautious choice that actually does the human-only thing, is a FIX item; a properly recorded assumption is not by itself a reason for FIX or STOP. Record n/a when the PR took no decisions and recorded no assumptions.`,
     SECURITY_ITEM,
   ]
 }
@@ -1987,7 +2037,7 @@ You gather facts about one pull request of the ${NAME} repository for a determin
 Work from ${REPO} (cd there first). Run these commands, one after the other:
 1. gh pr view ${n} --json files -q '.files[].path'  -> changedFiles: one array entry per path.
 2. gh pr diff ${n}  -> addedText: every added line (lines starting with a single + that are not the +++ header), the leading + removed, joined with newlines, verbatim.
-3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line or the next heading, verbatim, one array entry per line; an empty array when there is no such block.
+3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line, the Assumptions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such block.
 4. cd ${REPO} && ${cmd}  -> testCountBeforeOut: its stdout, verbatim.
 5. cd ${wt} && ${cmd}  -> testCountAfterOut: its stdout, verbatim.
 If the permission system denies a command, or a command cannot be run, return status "blocked" with the reason in note and stop; do not try another way. Otherwise return status "ran" with the five fields.`
@@ -2442,6 +2492,14 @@ async function verifyDeferred(t, w, merged, ph, label) {
   return { line }
 }
 
+// 2.5.9: a later round's worker returns its Assumptions: lines too; the task's record keeps each line once, so
+// result.assumptions lists every cautious choice the PR took, whichever round took it.
+function addAssumptions(id, w) {
+  const pr = results[id] && results[id].pr
+  if (!pr || !w) return
+  pr.assumptions = [...new Set([...(pr.assumptions || []), ...assumptionLines(w.assumptions)])]
+}
+
 // Review and merge until the PR is merged, reverted or parked. Returns { w, state: 'merged'|'reverted'|'parked' }.
 async function reviewAndMerge(t, initialWorker, ph) {
   let w = initialWorker
@@ -2484,6 +2542,7 @@ async function reviewAndMerge(t, initialWorker, ph) {
       escalate(t.id, 'worker agent returned nothing on a fix round', 'Relaunch the wave.', 'infra')
       return { w, state: 'parked' }
     }
+    addAssumptions(t.id, next)
     if (next.status === 'blocked') {
       escalate(t.id, 'worker blocked on a fix round', next.questions.join('; '), 'other')
       return { w: next, state: 'parked' }
@@ -2511,7 +2570,7 @@ async function runTask(t, ph) {
     return r
   }
   worker = await finishIfUnfinished(t, worker, ph, t.resume ? 'resume' : 'build')
-  r.pr = { number: worker.prNumber, url: worker.prUrl, branch: worker.branch, decisions: worker.decisions, questions: worker.questions, checkExitCode: worker.checkExitCode }
+  r.pr = { number: worker.prNumber, url: worker.prUrl, branch: worker.branch, decisions: worker.decisions, assumptions: assumptionLines(worker.assumptions), questions: worker.questions, checkExitCode: worker.checkExitCode }
   if (worker.status === 'blocked' || !worker.prNumber) {
     escalate(t.id, checkUnfinished(worker) ? `${LOCAL_CHECK_NAME} unfinished after ${FINISH_ROUNDS} finish rounds` : 'worker blocked (ambiguity)', worker.questions.join('; ') || 'no PR opened', 'other')
     return r
@@ -2533,6 +2592,7 @@ async function runTask(t, ph) {
   }
   let again = await callWorker(t, fixPrompt(t, w, fix, 'reopen'), { label: `worker:${t.id} reopen`, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
   if (again) again = await finishIfUnfinished(t, { ...again, prNumber: again.prNumber || w.prNumber, prUrl: again.prUrl || w.prUrl, branch: again.branch || w.branch, worktree: again.worktree || w.worktree }, ph, 'reopen')
+  addAssumptions(t.id, again)
   if (!again || again.status === 'blocked') {
     escalate(t.id, 'worker blocked after revert', again ? again.questions.join('; ') : 'no result', again ? 'other' : 'infra')
     return r
@@ -2652,7 +2712,7 @@ if (!MERGER_AGENT) {
 }
 if (!pauseInfo && !preflightPassed) {
   log(`Wave ${WAVE} FAILED in preflight: ${escalations[escalations.length - 1].what}`)
-  return { project: NAME, wave: WAVE, gate: 'FAIL', failCause: failCauseOf('FAIL'), models: MODELS, state: {}, tasks: {}, escalations, reality: null, decisions: [], timings: {}, loopVersion: LOOP_VERSION, isolation }
+  return { project: NAME, wave: WAVE, gate: 'FAIL', failCause: failCauseOf('FAIL'), models: MODELS, state: {}, tasks: {}, escalations, reality: null, decisions: [], assumptions: [], timings: {}, loopVersion: LOOP_VERSION, isolation }
 }
 
 phase('Build')
@@ -3000,6 +3060,13 @@ for (const r of Object.values(results)) {
     if (d) decisions.push(d)
   }
 }
+// 2.5.9: Assumptions: the cautious choices workers took on questions only a human can answer, from the same structured
+// results as the decisions, one entry per line, readable or not, for the human and the scorecard to review after the wave.
+const assumptions = []
+for (const r of Object.values(results)) {
+  const pr = r.pr && Number.isInteger(r.pr.number) ? r.pr.number : null
+  for (const line of (r.pr && r.pr.assumptions) || []) assumptions.push({ task: r.task, pr, line })
+}
 
 const models = { ...MODELS, ...(MERGER_AGENT ? {} : { merger: RELAY_MODEL }), relay: RELAY_MODEL, critic: criticModel, ...(realityModel ? { reality: realityModel } : {}), ...(integration && integration.ran ? { integration: { model: criticModel.model, effort: criticModel.effort } } : {}) }
 // Every critic finding of every task and round, flattened (each round record keeps its own as well).
@@ -3024,6 +3091,7 @@ return {
   escalations,
   reality,
   decisions,
+  assumptions,
   timings,
   loopVersion: LOOP_VERSION,
   findings,

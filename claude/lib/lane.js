@@ -111,12 +111,49 @@ export function filesOutsideOwns(files, owns) {
   return (files || []).filter((f) => !patterns.some((p) => matchesPath(f, p)));
 }
 
-/** Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. */
-function decisionLines(decisions) {
-  const raw = Array.isArray(decisions) ? decisions : typeof decisions === 'string' ? decisions.split(/\r?\n/) : [];
+const DECISIONS_HEADING = /^decisions:?$/i;
+// 2.5.9: plain, as a markdown heading or in bold, however the worker wrote it.
+const ASSUMPTIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?assumptions:?(?:\*\*)?:?$/i;
+
+/** The lines of a PR body block (an array, or text split on newlines): trimmed, list markers, blanks and none removed. */
+function blockLines(lines) {
+  const raw = Array.isArray(lines) ? lines : typeof lines === 'string' ? lines.split(/\r?\n/) : [];
   return raw
     .map((l) => String(l).trim().replace(/^[-*]\s+/, ''))
-    .filter((l) => l !== '' && !/^decisions:?$/i.test(l) && !/^(none|n\/a)\.?$/i.test(l));
+    .filter((l) => l !== '' && !/^(none|n\/a)\.?$/i.test(l));
+}
+
+/**
+ * Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. 2.5.9: an
+ * `Assumptions:` block is not part of it. Its heading and the lines after it are skipped up to a `Decisions:` heading, so
+ * lines that run on from one block into the other (a PR body with no blank line between them) give only the decisions.
+ */
+export function decisionLines(decisions) {
+  const out = [];
+  let inAssumptions = false;
+  for (const l of blockLines(decisions)) {
+    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
+    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
+    else if (!inAssumptions) out.push(l);
+  }
+  return out;
+}
+
+/**
+ * 2.5.9: Assumptions: lines of `id | question for the human | cautious choice taken | how to change it later`, the cautious
+ * choices a worker took on questions only a human can answer. Lines with an `Assumptions:` heading are taken from it up to a
+ * `Decisions:` heading; lines with none (a worker's assumptions array) are all taken. Readable or not, each line is kept.
+ */
+export function assumptionLines(assumptions) {
+  const lines = blockLines(assumptions);
+  const out = [];
+  let inAssumptions = !lines.some((l) => ASSUMPTIONS_HEADING.test(l));
+  for (const l of lines) {
+    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
+    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
+    else if (inAssumptions) out.push(l);
+  }
+  return out;
 }
 
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
@@ -128,10 +165,11 @@ const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
 /**
  * Check the PR's Decisions lines against the envelope (claude/lib/envelope.js). A line carries no
  * category, cost or touches, so those are checked from what it does carry: it must be readable,
- * reversible, give a reason, and name no human-only category as a whole word.
+ * reversible, give a reason, and name no human-only category as a whole word. An Assumptions block is not checked here
+ * (2.5.9): its lines name a human-only matter by design, and the critic checks that each cautious choice decides none.
  * @returns {string|null} the first problem, or null
  */
-function decisionProblem(decisions) {
+export function decisionProblem(decisions) {
   for (const line of decisionLines(decisions)) {
     const parts = line.split('|').map((x) => x.trim());
     if (parts.length !== 4 || !parts[0] || !parts[1]) {

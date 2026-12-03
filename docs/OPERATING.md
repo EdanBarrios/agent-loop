@@ -55,7 +55,8 @@ has `.claude/loop.local.json`, read this file fully before running a wave.
    (default `high`) fails the gate (see "Integration gate" below); its findings are `result.integration`.
    `project.integrationReview: false` turns it off.
 4. The wave gate: every task merged or parked, check green on main, the wave's replay passes,
-   no open escalations. The session reports the gate and the escalations; the human decides.
+   no open escalations. The session reports the gate, the escalations and the assumptions to review (2.5.9); the
+   human decides.
 5. The session writes the wave scorecard and reads it before changing any role's model or effort.
 
 ## Running a wave
@@ -316,6 +317,36 @@ From the review of 2.5.7, which left these as non-blocking findings.
 - `merge-pr.js` takes its sha patterns from `claude/lib/merge.js` (`SHA_RE`, `FULL_SHA_RE`) instead of repeating them.
   A new test covers a head that passes the check before the sync and fails it after: nothing is merged.
 
+### Cautious ways forward (2.5.9)
+
+From a project's wave 3 (loop 2.5.5, Dec 2026), which parked a task and its dependent because the spec had no approved
+user-facing wording, although the spec already allowed clearly marked placeholder strings.
+
+- **The worker takes a cautious way forward.** When a choice falls outside the decision envelope, the worker first looks
+  for a choice that is itself inside the envelope and leaves the human-only matter undecided: a clearly marked
+  placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data
+  source, account, secret or spend switched off. If one exists, it takes it, keeps working, and records it in the PR body
+  under `Assumptions:`, its own block after `Decisions:`, one line each:
+  `id | question for the human | cautious choice taken | how to change it later`. It returns the same lines as
+  `assumptions` in its structured result (required, like `decisions`).
+- **When it still stops.** Only when no such choice exists: every way forward spends money or raises a cap; creates,
+  rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live
+  third-party data source; or changes a fixed decision or invariant. A decision the critic failed twice still stops. The
+  escalation is still `worker blocked (ambiguity)`, and each question says why no cautious way forward exists.
+- **The critic checks each line (item 8).** Every `Assumptions:` line must be readable as its four fields, and its
+  cautious choice must itself be inside the envelope, deciding nothing human-only: a placeholder clearly marked as one,
+  nothing spent, enabled or changed. A cautious choice that actually does the human-only thing is a FIX item; a properly
+  recorded assumption is not by itself a reason for FIX. n/a when there are none. The same rules are in
+  `claude/agents/producer.md` and `claude/agents/critic.md`.
+- **The fast lane's decision check skips the block.** `decisionProblem()` in `claude/lib/lane.js` stops reading the
+  Decisions lines at an `Assumptions:` heading (plain, `## Assumptions` or bold), so a PR body with no blank line between
+  the blocks no longer reads as one; assumption lines name a human-only category by design. A Decisions line that names
+  one is still refused. A fast-lane PR skips the critic, so its assumptions are not reviewed before the merge, only after.
+- **Review after the wave.** The result carries `assumptions: [{ task, pr, line }]`: every line from the workers'
+  results, fix rounds included, in task order. The scorecard lists them under "Assumptions to review", and the session
+  reports them with the gate. Each stands until a human answers its question, by the step in its last field or in the
+  spec.
+
 ### Wave-loop wiring (2.5.0)
 
 **Dependencies outside the run.** An id `wave-args.js` keeps is a same-wave dependency; a relaunch that passes only the
@@ -380,7 +411,7 @@ Human steps this adds (the numbering is the build spec's):
 - `install.sh` also writes `.claude/hookify.gh-this-repo.local.md` from the project's `github` field, which blocks `gh` commands
   that name another repository, and links `hookify.block-credential-reads.local.md`.
 
-The result is `{ project, wave, gate, models, state, tasks, escalations, reality, decisions, timings, loopVersion, findings, integration, isolation }`
+The result is `{ project, wave, gate, models, state, tasks, escalations, reality, decisions, assumptions, timings, loopVersion, findings, integration, isolation }`
 (`gate` is `PASS`, `FAIL`, `BLOCKED` or `PAUSED`; a paused wave adds `paused`).
 Save it as JSON in the session scratchpad, then write the scorecard:
 
