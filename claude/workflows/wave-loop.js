@@ -739,47 +739,64 @@ function filesOutsideOwns(files, owns) {
   return (files || []).filter((f) => !patterns.some((p) => matchesPath(f, p)));
 }
 
-const DECISIONS_HEADING = /^decisions:?$/i;
-// 2.5.9: plain, as a markdown heading or in bold, however the worker wrote it.
+// 2.5.9: the two block headings, plain, as a markdown heading or in bold, however the worker wrote them.
+const DECISIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?decisions:?(?:\*\*)?:?$/i;
 const ASSUMPTIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?assumptions:?(?:\*\*)?:?$/i;
+// Any other heading: a markdown heading, a bold line, or a short plain label that ends in a colon ("Open questions:").
+const OTHER_HEADING = /^(?:#+\s*\S.*|\*\*[^*]+\*\*:?|[^|:]{1,60}:)$/;
 
-/** The lines of a PR body block (an array, or text split on newlines): trimmed, list markers, blanks and none removed. */
-function blockLines(lines) {
+/** The lines of a PR body block (an array, or text split on newlines), trimmed and without list markers. */
+function rawLines(lines) {
   const raw = Array.isArray(lines) ? lines : typeof lines === 'string' ? lines.split(/\r?\n/) : [];
-  return raw
-    .map((l) => String(l).trim().replace(/^[-*]\s+/, ''))
-    .filter((l) => l !== '' && !/^(none|n\/a)\.?$/i.test(l));
+  return raw.map((l) => String(l).trim().replace(/^[-*]\s+/, ''));
+}
+
+/** A blank line, or one that says there is nothing in the block. */
+function emptyLine(l) {
+  return l === '' || /^(none|n\/a)\.?$/i.test(l);
 }
 
 /**
  * Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. 2.5.9: an
- * `Assumptions:` block is not part of it. Its heading and the lines after it are skipped up to a `Decisions:` heading, so
- * lines that run on from one block into the other (a PR body with no blank line between them) give only the decisions.
+ * `Assumptions:` block is not part of it. Its heading and its lines are skipped; the block ends at a `Decisions:` heading,
+ * a blank line or any other heading, and every line after it is read as a decision again. A block that ends too early
+ * fails closed (an assumption line read as a decision is refused); a decision line is never skipped for coming after one.
  */
 function decisionLines(decisions) {
   const out = [];
   let inAssumptions = false;
-  for (const l of blockLines(decisions)) {
-    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
-    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
-    else if (!inAssumptions) out.push(l);
+  for (const l of rawLines(decisions)) {
+    if (DECISIONS_HEADING.test(l)) {
+      inAssumptions = false;
+      continue;
+    }
+    if (ASSUMPTIONS_HEADING.test(l)) {
+      inAssumptions = true;
+      continue;
+    }
+    if (inAssumptions && (l === '' || OTHER_HEADING.test(l))) inAssumptions = false;
+    if (inAssumptions || emptyLine(l)) continue;
+    out.push(l);
   }
   return out;
 }
 
 /**
  * 2.5.9: Assumptions: lines of `id | question for the human | cautious choice taken | how to change it later`, the cautious
- * choices a worker took on questions only a human can answer. Lines with an `Assumptions:` heading are taken from it up to a
- * `Decisions:` heading; lines with none (a worker's assumptions array) are all taken. Readable or not, each line is kept.
+ * choices a worker took on questions only a human can answer. Lines with an `Assumptions:` heading are taken from it up to
+ * any other heading; a blank line does not end the block here, since listing too much for review is the safe side. Lines
+ * with no heading (a worker's assumptions array) are all taken. Readable or not, each line is kept.
  */
 function assumptionLines(assumptions) {
-  const lines = blockLines(assumptions);
+  const lines = rawLines(assumptions);
+  const headed = lines.some((l) => ASSUMPTIONS_HEADING.test(l));
   const out = [];
-  let inAssumptions = !lines.some((l) => ASSUMPTIONS_HEADING.test(l));
+  let inAssumptions = !headed;
   for (const l of lines) {
     if (DECISIONS_HEADING.test(l)) inAssumptions = false;
     else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
-    else if (inAssumptions) out.push(l);
+    else if (headed && OTHER_HEADING.test(l)) inAssumptions = false;
+    else if (inAssumptions && !emptyLine(l)) out.push(l);
   }
   return out;
 }
@@ -1205,7 +1222,7 @@ const SYNC_STEP = `Sync before pushing (always, so the PR can get a CI run): git
 const AUTONOMY = `Autonomy: before starting, READ the sections 'End goal', 'Budget' and 'Decision envelope' of ${SPEC} if present (a spec without them still works: then decide only what the conventional default settles). They bound what you may decide yourself.
 Inside the envelope, decide: take the choice and do not ask. Outside it, stop and ask only when no cautious way forward exists (status blocked, the question in questions, and the PR opened as a draft with what you have); when one exists, take it and keep working (see Cautious way forward below). A choice is inside the envelope only when all hold: it is reversible by one revert PR or one config edit; it costs nothing or is under the project's cost cap; it touches no project invariant and no fixed decision; it is not in a human-only category (spending money or raising a cap; creating, rotating or sharing a secret; accounts, quotas and vendor plans; legal or privacy wording; irreversible production steps; changing a fixed decision or invariant; plus any extra human-only categories the spec names).
 Write each decision in the PR body under \`Decisions:\`, one line per decision, exactly as: id | choice | reason | reversible (id is a short label such as D1; reversible is yes or no; no "|" inside a field). Return the same lines in the decisions array of your structured result. On a later round, add new lines to that block (gh pr edit) instead of replacing it.
-Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under \`Assumptions:\` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return the same lines in the assumptions array of your structured result (empty when there are none); on a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; or changes a fixed decision or invariant.
+Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under \`Assumptions:\` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return exactly the PR body's Assumptions: lines, all of them, in the assumptions array of your structured result (empty when there are none): the wave's list of assumptions for the human is built from that array, not from the PR body. On a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; changes a fixed decision or invariant; or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible.
 When you stop and ask, name the envelope rule the choice fell outside (reversible, cost, invariant or fixed decision, or the human-only category) in each question, and why no cautious way forward exists, so the escalation says why a human is needed.
 A decision the critic has already failed once, whose replacement also fails, is not decided a third time: stop (status blocked) and ask, naming the decision id and that it failed twice.
 You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.`
@@ -1429,7 +1446,8 @@ async function finishIfUnfinished(t, w, ph, tag) {
     log(`${t.id}: worker returned before ${LOCAL_CHECK_NAME} finished (${tag}); finish attempt ${attempt}`)
     const next = await callWorker(t, finishPrompt(t, w, attempt), { label: `worker:${t.id} finish${attempt}`, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
     if (!next) return w
-    w = { ...next, prNumber: next.prNumber || w.prNumber, prUrl: next.prUrl || w.prUrl, branch: next.branch || w.branch, worktree: next.worktree || w.worktree }
+    // 2.5.9: a finish round that returns fewer Assumptions lines does not erase the ones the round it finishes returned.
+    w = { ...next, prNumber: next.prNumber || w.prNumber, prUrl: next.prUrl || w.prUrl, branch: next.branch || w.branch, worktree: next.worktree || w.worktree, assumptions: unionAssumptions(w.assumptions, next.assumptions) }
   }
   if (checkUnfinished(w)) w = { ...w, status: 'blocked' }
   return w
@@ -2497,7 +2515,12 @@ async function verifyDeferred(t, w, merged, ph, label) {
 function addAssumptions(id, w) {
   const pr = results[id] && results[id].pr
   if (!pr || !w) return
-  pr.assumptions = [...new Set([...(pr.assumptions || []), ...assumptionLines(w.assumptions)])]
+  pr.assumptions = unionAssumptions(pr.assumptions, w.assumptions)
+}
+
+// 2.5.9: every Assumptions line of two worker results (or a record and a result), each once, in order.
+function unionAssumptions(a, b) {
+  return [...new Set([...assumptionLines(a), ...assumptionLines(b)])]
 }
 
 // Review and merge until the PR is merged, reverted or parked. Returns { w, state: 'merged'|'reverted'|'parked' }.

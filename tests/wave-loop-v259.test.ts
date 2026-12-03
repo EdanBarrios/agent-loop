@@ -148,6 +148,17 @@ describe('2.5.9 (1) a worker takes a cautious way forward before it stops', () =
     expect(finish).not.toContain('a choice outside the envelope, and for nothing else');
   });
 
+  it('the worker returns exactly the PR body\'s Assumptions lines, and the stop list names the spec\'s extra categories and wording with no placeholder', async () => {
+    const { prompts } = await runWave(everyWorkerPrompt);
+    const producer = readFileSync(join(root, 'claude', 'agents', 'producer.md'), 'utf8');
+    for (const [label, p] of [...['worker:9.1', 'worker:9.1 finish1', 'worker:9.1 fix1'].map((l) => [l, prompts[l][0]]), ['producer.md', producer]]) {
+      expect(p, label).toMatch(/exactly the PR body's Assumptions: lines, all of them, in the assumptions array of your structured result|return exactly those lines, all of them, in the `assumptions` array of your structured result/);
+      expect(p, label).toContain("the wave's list of assumptions");
+      expect(p, label).toContain('is built from that array, not from the PR body');
+      expect(p, label).toContain('or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible');
+    }
+  });
+
   it('the worker schema has a required assumptions array of strings', async () => {
     const { opts } = await runWave(chainFor('9.1', 7));
     const s = opts['worker:9.1'][0].schema!;
@@ -243,6 +254,44 @@ describe('2.5.9 (3) decisionProblem ignores Assumptions lines', () => {
   });
 });
 
+// ---- 3. both headings in every form, and where an Assumptions block ends (from the critic's review of this change) ----
+describe('2.5.9 (3) an Assumptions block never hides a decision line after it', () => {
+  const D1 = 'D1 | keep the default page size | the spec leaves it open | yes';
+  const SECRET = 'D2 | rotate the secret | the old one leaked | yes';
+  const FORMS: Array<[string, string, string]> = [
+    ['plain', 'Decisions:', 'Assumptions:'],
+    ['markdown', '## Decisions', '## Assumptions'],
+    ['bold', '**Decisions:**', '**Assumptions:**'],
+  ];
+
+  it.each(FORMS)('%s headings, Decisions first: a human-only decision is refused; the control passes', (_name, decisions, assumptions) => {
+    for (const gap of [[''], []]) {
+      expect(decisionProblem([decisions, SECRET, ...gap, assumptions, PRIVACY]), `gap ${gap.length}`).toMatch(/D2 is outside the envelope/);
+      expect(decisionProblem([decisions, D1, ...gap, assumptions, PRIVACY]), `gap ${gap.length}`).toBeNull();
+    }
+  });
+
+  it.each(FORMS)('%s headings, Assumptions first: a human-only decision is refused; the control passes', (_name, decisions, assumptions) => {
+    for (const gap of [[''], []]) {
+      expect(decisionProblem([assumptions, PRIVACY, ...gap, decisions, SECRET]), `gap ${gap.length}`).toMatch(/D2 is outside the envelope/);
+      expect(decisionProblem([assumptions, PRIVACY, ...gap, decisions, D1]), `gap ${gap.length}`).toBeNull();
+    }
+  });
+
+  it('the block ends at a blank line: the line after it is checked as a decision and refused', () => {
+    expect(decisionProblem(['Assumptions:', PRIVACY, '', SECRET])).toMatch(/D2 is outside the envelope/);
+    // The control: a readable, reversible decision after the blank line passes.
+    expect(decisionProblem(['Assumptions:', PRIVACY, '', D1])).toBeNull();
+  });
+
+  it.each(['## Notes', 'Open questions:', '**Notes**'])('the block ends at any other heading (%s): the line after it is checked', (heading) => {
+    expect(decisionLines(['Assumptions:', PRIVACY, heading, SECRET])).toEqual([heading, SECRET]);
+    expect(decisionProblem(['Assumptions:', PRIVACY, heading, SECRET])).not.toBeNull();
+    // The control: the assumption lines themselves are still skipped.
+    expect(decisionLines(['Assumptions:', PRIVACY, FEED])).toEqual([]);
+  });
+});
+
 // ---- 3. a PR body with both blocks ----
 describe('2.5.9 (3) a PR body with a Decisions and an Assumptions block parses into the two', () => {
   const body = (blank: boolean) =>
@@ -308,6 +357,33 @@ describe('2.5.9 (4) the result collects assumptions: [{ task, pr, line }]', () =
       'ci:9.1 r1': green,
       'critic:9.1 r1': criticFix,
       'worker:9.1 fix1': opened('9.1', 7, { assumptions: [`- ${PRIVACY}`, FEED] }),
+      'ci:9.1 r2': green,
+      'critic:9.1 r2': criticMerge,
+      'merger:9.1': mergeRan(),
+    });
+    expect(out.state).toEqual({ '9.1': 'merged' });
+    expect(out.assumptions).toEqual([
+      { task: '9.1', pr: 7, line: PRIVACY },
+      { task: '9.1', pr: 7, line: FEED },
+    ]);
+  });
+
+  it('a finish round that returns no Assumptions lines keeps the build round\'s', async () => {
+    const { out } = await runWave({
+      ...chainFor('9.1', 7, 'm1', { checkExitCode: -1, assumptions: [PRIVACY] }),
+      'worker:9.1 finish1': opened('9.1', 7, { assumptions: [] }),
+    });
+    expect(out.state).toEqual({ '9.1': 'merged' });
+    expect(out.assumptions).toEqual([{ task: '9.1', pr: 7, line: PRIVACY }]);
+  });
+
+  it('a fix round\'s own finish that returns none keeps the fix round\'s line', async () => {
+    const { out } = await runWave({
+      'worker:9.1': opened('9.1', 7, { assumptions: [PRIVACY] }),
+      'ci:9.1 r1': green,
+      'critic:9.1 r1': criticFix,
+      'worker:9.1 fix1': opened('9.1', 7, { checkExitCode: -1, assumptions: [FEED] }),
+      'worker:9.1 finish1': opened('9.1', 7, { assumptions: [] }),
       'ci:9.1 r2': green,
       'critic:9.1 r2': criticMerge,
       'merger:9.1': mergeRan(),
@@ -392,6 +468,9 @@ describe('2.5.9 (5) docs/OPERATING.md', () => {
     expect(sectionText).toContain('`assumptions: [{ task, pr, line }]`');
     expect(sectionText).toContain('Assumptions to review');
     expect(sectionText).toMatch(/item 8/i);
+    expect(sectionText).toContain('or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible');
+    expect(sectionText).toContain('Both headings are recognised in the same forms');
+    expect(sectionText).toContain('a blank line or any other heading');
   });
 
   it('the result shape lists assumptions', () => {

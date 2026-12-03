@@ -327,23 +327,28 @@ user-facing wording, although the spec already allowed clearly marked placeholde
   placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data
   source, account, secret or spend switched off. If one exists, it takes it, keeps working, and records it in the PR body
   under `Assumptions:`, its own block after `Decisions:`, one line each:
-  `id | question for the human | cautious choice taken | how to change it later`. It returns the same lines as
-  `assumptions` in its structured result (required, like `decisions`).
+  `id | question for the human | cautious choice taken | how to change it later`. It returns exactly those lines as
+  `assumptions` in its structured result (required, like `decisions`); the wave's list is built from that array.
 - **When it still stops.** Only when no such choice exists: every way forward spends money or raises a cap; creates,
   rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live
-  third-party data source; or changes a fixed decision or invariant. A decision the critic failed twice still stops. The
+  third-party data source; changes a fixed decision or invariant; or decides any extra human-only category the spec
+  names, or legal or privacy wording where no clearly marked placeholder is possible. A decision the critic failed twice
+  still stops. The
   escalation is still `worker blocked (ambiguity)`, and each question says why no cautious way forward exists.
 - **The critic checks each line (item 8).** Every `Assumptions:` line must be readable as its four fields, and its
   cautious choice must itself be inside the envelope, deciding nothing human-only: a placeholder clearly marked as one,
   nothing spent, enabled or changed. A cautious choice that actually does the human-only thing is a FIX item; a properly
   recorded assumption is not by itself a reason for FIX. n/a when there are none. The same rules are in
   `claude/agents/producer.md` and `claude/agents/critic.md`.
-- **The fast lane's decision check skips the block.** `decisionProblem()` in `claude/lib/lane.js` stops reading the
-  Decisions lines at an `Assumptions:` heading (plain, `## Assumptions` or bold), so a PR body with no blank line between
-  the blocks no longer reads as one; assumption lines name a human-only category by design. A Decisions line that names
-  one is still refused. A fast-lane PR skips the critic, so its assumptions are not reviewed before the merge, only after.
+- **The fast lane's decision check skips the block.** `decisionProblem()` in `claude/lib/lane.js` skips an
+  `Assumptions:` block, whose lines name a human-only category by design, so a PR body with no blank line between the
+  blocks no longer reads as one. Both headings are recognised in the same forms: plain (`Decisions:`, `Assumptions:`),
+  as a markdown heading (`## Decisions`) or in bold (`**Decisions:**`). The Assumptions block ends at a `Decisions:`
+  heading, a blank line or any other heading, and every line after it is checked as a decision again, so a block that
+  ends too early fails closed. A Decisions line that names a human-only category is still refused. A fast-lane PR skips
+  the critic, so its assumptions are not reviewed before the merge, only after.
 - **Review after the wave.** The result carries `assumptions: [{ task, pr, line }]`: every line from the workers'
-  results, fix rounds included, in task order. The scorecard lists them under "Assumptions to review", and the session
+  results, fix and finish rounds included (a later round adds lines, never erases them), in task order. The scorecard lists them under "Assumptions to review", and the session
   reports them with the gate. Each stands until a human answers its question, by the step in its last field or in the
   spec.
 
