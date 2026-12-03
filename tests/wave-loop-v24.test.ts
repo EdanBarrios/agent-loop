@@ -65,7 +65,7 @@ const opened = (id: string, pr: number) => ({
   prNumber: pr,
   prUrl: `https://example.test/pull/${pr}`,
 });
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], findings: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], findings: [], notes: '' };
 const ciOf = (state: string, over: Json = {}) => ran({ state, failing: [], logTail: '', polls: 2, elapsedMs: 60000, ...over });
 const green = ciOf('green');
 const mergeRan = (over: Json = {}) => ran({ outcome: 'merged', exit: 0, mergeSha: 'm1', mainSha: 'm1', ciState: 'green', failing: [], conflictFiles: [], revertPrUrl: null, message: 'merged', logTail: '', ciWaitMs: 1, mergeMs: 1, mainCheckMs: 1, ...over });

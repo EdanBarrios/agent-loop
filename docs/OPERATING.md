@@ -51,8 +51,9 @@ has `.claude/loop.local.json`, read this file fully before running a wave.
    connection, least-privilege roles, no secrets in logs or URLs, parameterized SQL, an allowlist before any fetch.
    After the tail, one read-only integration review on the critic model reads `git diff <wave base>..origin/main` (the
    base is origin's head, recorded by the preflight dry run) for duplication across tasks, layering, security,
-   performance at real data sizes and dead code. It never edits and never changes the gate; its findings are
-   `result.integration`. `project.integrationReview: false` turns it off.
+   performance at real data sizes and dead code. It never edits. Since 2.5.0 a finding at or above `integrationGate`
+   (default `high`) fails the gate (see "Integration gate" below); its findings are `result.integration`.
+   `project.integrationReview: false` turns it off.
 4. The wave gate: every task merged or parked, check green on main, the wave's replay passes,
    no open escalations. The session reports the gate and the escalations; the human decides.
 5. The session writes the wave scorecard and reads it before changing any role's model or effort.
@@ -191,7 +192,8 @@ Relaunches (2.3.1):
 
   Then merge one PR at a time with the merge script, the way the relay runs it: alone and in the foreground,
   `node <repo>/.claude/scripts/merge-pr.js <pr> --repo <repo> --worktree <the task's worktree> --reviewed-sha <prHeadSha>`
-  (since 2.5.7 the script then refuses a head that is not that commit or built on it). It prints one JSON
+  (since 2.5.7 the script then refuses a head that is not that commit or built on it; since 2.5.8 the sha must be all
+  40 characters and a commit of the PR branch). It prints one JSON
   line. Its `outcome` and `mainCheck` are the check of main after that merge. Go on to the next PR only when
   `outcome` is `merged` and `mainCheck` is `green`, or `skipped:unchanged` with `reuseTreeCi`. Stop on anything else:
   `reverted` means main went red and the merge was undone. The script waits for CI, and that can outlast the Bash
@@ -235,7 +237,7 @@ such as the fast lane or a CI-only FIX. A round that reused an earlier MERGE (`c
 |---|---|
 | `infra` | the loop knows it was the tooling or a service: a worker, merger or relay that returned nothing or printed no JSON line, the merge lock held |
 | `defect` | a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red again, a sync conflict after its fix round, an integration finding, a reality block |
-| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read (since 2.5.7 also a head not built on the reviewed commit), a critic MERGE without a reviewed head sha (2.5.7), a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
+| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read (since 2.5.7 also a head not built on the reviewed commit; since 2.5.8 a reviewed commit already on the base branch), a critic MERGE without a reviewed head sha (2.5.7; since 2.5.8 also one that is not 40 characters), a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
 
 An escalation that only follows another (`dependency <id> parked`, `main not verified after <id>`, `tail not run`,
 `unschedulable`) takes the worst cause of the tasks it names (`defect`, then `other`, then `infra`; `other` when they
@@ -262,10 +264,12 @@ or pushed) unless that commit is the head to merge or an ancestor of it (`git me
 the sync and again on the synced head, which is the one `--match-head-commit` pins. So the loop's own sync merge from main
 passes, and so do CI-only commits after a round that reused an earlier MERGE (that round passes the earlier MERGE's head).
 A head the critic did not review, a commit git cannot find, or a critic sha newer than the head is refused; the task
-escalates `merge failed` with the script's message (cause `other`). The v2 merger agent (`project.merger: "agent"`) is
+escalates `merge failed` with the script's message (cause `other`). One race does get a push: a head force-replaced
+between `gh pr view` and `git fetch` passes the first check (gh still shows the old head), gets the sync push, and is
+refused by the second check; nothing is merged. The v2 merger agent (`project.merger: "agent"`) is
 given the same rule: it runs the ancestry check after the CI check and merges with `--match-head-commit <head>`.
 - A critic MERGE whose `prHeadSha` is not a commit sha (missing, empty, or anything but 7 to 64 lowercase hex
-  characters) fails closed: no merge relay or merger agent runs, and the task escalates
+  characters; since 2.5.8 anything but 40) fails closed: no merge relay or merger agent runs, and the task escalates
   `critic MERGE without a reviewed head sha: not merged` (cause `other`). The critic prompt and `critic.md` now ask for
   the head, all 40 characters, read before the diff.
 - A fast-lane merge has no critic, so it passes no sha and nothing is checked, as before. So does a merge by hand
@@ -288,6 +292,30 @@ given the same rule: it runs the ancestry check after the CI check and merges wi
 - `unschedulable` (only tasks whose dependencies form a cycle in the args) inherits its cause like the other escalations
   that follow others; in a cycle that is `other`.
 
+### The reviewed head, tightened (2.5.8)
+
+From the review of 2.5.7, which left these as non-blocking findings.
+
+- **A commit of the PR branch.** `merge-pr.js --reviewed-sha` now also refuses (outcome `refused`, exit 2, nothing merged
+  or pushed) when the reviewed commit is reachable from `origin/<base>`: `git merge-base --is-ancestor <sha> origin/<base>`
+  exits 0, or cannot tell. Every head built on the base contains the merge-base, and the base's head when it has not
+  moved, so a critic that reported one of those passed the ancestry check for any head. The check runs once, after the
+  first ancestry check and before the sync. The task escalates `merge failed` with the script's message (cause `other`).
+- **All 40 characters.** `--reviewed-sha` takes only a full 40-character lowercase sha; anything else is a usage error
+  (exit 4). A shorter hex string can resolve as a ref name before an object id. The workflow does not resolve a short
+  critic sha: a critic MERGE whose `prHeadSha` is not 40 characters fails closed like a missing one, with no merge relay
+  or merger agent and the escalation `critic MERGE without a reviewed head sha: not merged` (cause `other`).
+  `ci-only.js --since` still takes 7 to 64 characters, so a later round may reuse such a MERGE; its merge then fails
+  closed the same way.
+- **`prHeadSha` is required** in the critic's schema, so an answer without it is a schema retry instead of a parked
+  task. A sha that is there but not 40 characters still fails closed, as above.
+- **An unread merge commit leaves main unverified.** When `gh pr merge` went through but the
+  merge commit could not be read, the script now reports `mainCheck: "unknown"` with `mergeSha: null` (exit 4), and the
+  workflow marks main unverified, with or without `mainCi`, so with `settleMain` no further merge starts. Before 2.5.8
+  that line looked like a merge that never happened, and the next merge went ahead.
+- `merge-pr.js` takes its sha patterns from `claude/lib/merge.js` (`SHA_RE`, `FULL_SHA_RE`) instead of repeating them.
+  A new test covers a head that passes the check before the sync and fails it after: nothing is merged.
+
 ### Wave-loop wiring (2.5.0)
 
 **Dependencies outside the run.** An id `wave-args.js` keeps is a same-wave dependency; a relaunch that passes only the
@@ -305,7 +333,8 @@ deferred check on the default branch (`merge-pr.js --verify-main`) is still runn
 merge waits. A red check is reverted by the script before the next merge starts. A deferred check that ends without a verdict
 (still pending after its watch calls, a blocked relay, no JSON) ends the wait and starts no further merge: each task waiting to
 merge is parked with `main not verified after <task>`. So does a check that ends in an error (2.5.6), and without `mainCi` an
-exit 4 after the merge from the check the merge script runs itself (2.5.7). `settleMain: false` restores 2.4: the next PR
+exit 4 after the merge from the check the merge script runs itself (2.5.7), and an exit 4 after a merge whose merge commit
+could not be read, with or without `mainCi` (2.5.8). `settleMain: false` restores 2.4: the next PR
 merges while main's run is still going.
 
 **Merge lock.** `merge-pr.js` takes a lock (a directory under the git common dir) before it reads the PR and holds it through the

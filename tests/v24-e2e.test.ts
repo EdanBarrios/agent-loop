@@ -70,7 +70,7 @@ const opened = (id: string, pr: number) => ({
   prNumber: pr,
   prUrl: `https://example.test/pull/${pr}`,
 });
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], findings: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], findings: [], notes: '' };
 const green = ran({ state: 'green', failing: [], logTail: '', polls: 1, elapsedMs: 1000 });
 const mergeRan = (sha: string) => ran({ outcome: 'merged', exit: 0, mergeSha: sha, mainSha: sha, ciState: 'green', failing: [], conflictFiles: [], revertPrUrl: null, message: 'merged', logTail: '', ciWaitMs: 1, mergeMs: 1, mainCheckMs: 1 });
 const teReport = (over: Json = {}) => ({ testFirstCommit: 'abc1234', files: [], assertionsRemoved: 0, assertionsChanged: 0, bodySection: false, note: null, ...over });
