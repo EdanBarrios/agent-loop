@@ -111,12 +111,66 @@ export function filesOutsideOwns(files, owns) {
   return (files || []).filter((f) => !patterns.some((p) => matchesPath(f, p)));
 }
 
-/** Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. */
-function decisionLines(decisions) {
-  const raw = Array.isArray(decisions) ? decisions : typeof decisions === 'string' ? decisions.split(/\r?\n/) : [];
-  return raw
-    .map((l) => String(l).trim().replace(/^[-*]\s+/, ''))
-    .filter((l) => l !== '' && !/^decisions:?$/i.test(l) && !/^(none|n\/a)\.?$/i.test(l));
+// 2.5.9: the two block headings, plain, as a markdown heading or in bold, however the worker wrote them.
+const DECISIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?decisions:?(?:\*\*)?:?$/i;
+const ASSUMPTIONS_HEADING = /^(?:#+\s*)?(?:\*\*)?assumptions:?(?:\*\*)?:?$/i;
+// Any other heading: a markdown heading, a bold line, or a short plain label that ends in a colon ("Open questions:").
+const OTHER_HEADING = /^(?:#+\s*\S.*|\*\*[^*]+\*\*:?|[^|:]{1,60}:)$/;
+
+/** The lines of a PR body block (an array, or text split on newlines), trimmed and without list markers. */
+function rawLines(lines) {
+  const raw = Array.isArray(lines) ? lines : typeof lines === 'string' ? lines.split(/\r?\n/) : [];
+  return raw.map((l) => String(l).trim().replace(/^[-*]\s+/, ''));
+}
+
+/** A blank line, or one that says there is nothing in the block. */
+function emptyLine(l) {
+  return l === '' || /^(none|n\/a)\.?$/i.test(l);
+}
+
+/**
+ * Decisions: lines of `id | choice | reason | reversible`, with list markers, blanks and the heading ignored. 2.5.9: an
+ * `Assumptions:` block is not part of it. Its heading and its lines are skipped; the block ends at a `Decisions:` heading,
+ * a blank line or any other heading, and every line after it is read as a decision again. A block that ends too early
+ * fails closed (an assumption line read as a decision is refused); a decision line is never skipped for coming after one.
+ */
+export function decisionLines(decisions) {
+  const out = [];
+  let inAssumptions = false;
+  for (const l of rawLines(decisions)) {
+    if (DECISIONS_HEADING.test(l)) {
+      inAssumptions = false;
+      continue;
+    }
+    if (ASSUMPTIONS_HEADING.test(l)) {
+      inAssumptions = true;
+      continue;
+    }
+    if (inAssumptions && (l === '' || OTHER_HEADING.test(l))) inAssumptions = false;
+    if (inAssumptions || emptyLine(l)) continue;
+    out.push(l);
+  }
+  return out;
+}
+
+/**
+ * 2.5.9: Assumptions: lines of `id | question for the human | cautious choice taken | how to change it later`, the cautious
+ * choices a worker took on questions only a human can answer. Lines with an `Assumptions:` heading are taken from it up to
+ * any other heading; a blank line does not end the block here, since listing too much for review is the safe side. Lines
+ * with no heading (a worker's assumptions array) are all taken. Readable or not, each line is kept.
+ */
+export function assumptionLines(assumptions) {
+  const lines = rawLines(assumptions);
+  const headed = lines.some((l) => ASSUMPTIONS_HEADING.test(l));
+  const out = [];
+  let inAssumptions = !headed;
+  for (const l of lines) {
+    if (DECISIONS_HEADING.test(l)) inAssumptions = false;
+    else if (ASSUMPTIONS_HEADING.test(l)) inAssumptions = true;
+    else if (headed && OTHER_HEADING.test(l)) inAssumptions = false;
+    else if (inAssumptions && !emptyLine(l)) out.push(l);
+  }
+  return out;
 }
 
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
@@ -128,10 +182,11 @@ const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
 /**
  * Check the PR's Decisions lines against the envelope (claude/lib/envelope.js). A line carries no
  * category, cost or touches, so those are checked from what it does carry: it must be readable,
- * reversible, give a reason, and name no human-only category as a whole word.
+ * reversible, give a reason, and name no human-only category as a whole word. An Assumptions block is not checked here
+ * (2.5.9): its lines name a human-only matter by design, and the critic checks that each cautious choice decides none.
  * @returns {string|null} the first problem, or null
  */
-function decisionProblem(decisions) {
+export function decisionProblem(decisions) {
   for (const line of decisionLines(decisions)) {
     const parts = line.split('|').map((x) => x.trim());
     if (parts.length !== 4 || !parts[0] || !parts[1]) {

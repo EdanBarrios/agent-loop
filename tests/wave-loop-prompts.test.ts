@@ -260,16 +260,16 @@ describe('2.2 prompts without quickCheck equal v2', () => {
   it('the worker, finish, fix and reopen prompts equal the stored v2 snapshots', async () => {
     const { prompts, out } = await runCycle();
     expect(out.tasks['9.1'].reopened).toBe(true);
-    expect(prompts['worker:9.1']).toBe(with257(V2_WORKER));
-    expect(prompts['worker:9.1 finish1']).toBe(with257(V2_FINISH));
-    expect(prompts['worker:9.1 fix1']).toBe(with257(V2_FIX));
-    expect(prompts['worker:9.1 reopen']).toBe(with257(V2_REOPEN));
+    expect(prompts['worker:9.1']).toBe(current(V2_WORKER));
+    expect(prompts['worker:9.1 finish1']).toBe(current(V2_FINISH));
+    expect(prompts['worker:9.1 fix1']).toBe(current(V2_FIX));
+    expect(prompts['worker:9.1 reopen']).toBe(current(V2_REOPEN));
   });
 
   it('an empty quickCheck string is the same as none', async () => {
     const { prompts } = await runCycle({ quickCheck: '  ' });
-    expect(prompts['worker:9.1']).toBe(with257(V2_WORKER));
-    expect(prompts['worker:9.1 reopen']).toBe(with257(V2_REOPEN));
+    expect(prompts['worker:9.1']).toBe(current(V2_WORKER));
+    expect(prompts['worker:9.1 reopen']).toBe(current(V2_REOPEN));
   });
 
   it('no v2 prompt mentions quickCheck, localCheckMs or {files}', () => {
@@ -300,10 +300,10 @@ describe('2.2 prompts with quickCheck', () => {
 
   it('the four prompts equal the stored quickCheck snapshots', async () => {
     const { prompts } = await runCycle({ quickCheck: QUICK });
-    expect(prompts['worker:9.1']).toBe(with257(QUICK_WORKER));
-    expect(prompts['worker:9.1 finish1']).toBe(with257(QUICK_FINISH));
-    expect(prompts['worker:9.1 fix1']).toBe(with257(QUICK_FIX));
-    expect(prompts['worker:9.1 reopen']).toBe(with257(QUICK_REOPEN));
+    expect(prompts['worker:9.1']).toBe(current(QUICK_WORKER));
+    expect(prompts['worker:9.1 finish1']).toBe(current(QUICK_FINISH));
+    expect(prompts['worker:9.1 fix1']).toBe(current(QUICK_FIX));
+    expect(prompts['worker:9.1 reopen']).toBe(current(QUICK_REOPEN));
   });
 
   it('the build and finish prompts still install through the slot wrapper', async () => {
@@ -323,7 +323,8 @@ describe('2.2 prompts with quickCheck', () => {
   it('only the check lines differ: the rest of each prompt is the v2 text', async () => {
     const { prompts } = await runCycle({ quickCheck: QUICK });
     const lines = (s: string) => s.split('\n');
-    for (const [label, v2] of [['worker:9.1', V2_WORKER], ['worker:9.1 finish1', V2_FINISH], ['worker:9.1 fix1', V2_FIX], ['worker:9.1 reopen', V2_REOPEN]] as const) {
+    // 2.5.9: against the snapshots with the 2.5.9 autonomy and stop sentences put in, since those lines changed for every prompt.
+    for (const [label, v2] of [['worker:9.1', current(V2_WORKER)], ['worker:9.1 finish1', current(V2_FINISH)], ['worker:9.1 fix1', current(V2_FIX)], ['worker:9.1 reopen', current(V2_REOPEN)]] as const) {
       const same = lines(v2).filter((l) => lines(prompts[label]).includes(l)).length;
       expect(same, label).toBeGreaterThanOrEqual(lines(v2).length - 3);
     }
@@ -904,6 +905,33 @@ function with257(snapshot: string): string {
   expect(snapshot.split(HARD_RULES_END)).toHaveLength(2);
   return snapshot.replace(HARD_RULES_END, `${HARD_RULES_END}${TEMP_RULE}\n`);
 }
+
+// 2.5.9: a choice outside the envelope stops a worker only when no cautious way forward exists (tests/wave-loop-v259.test.ts).
+// The stored snapshots are compared with these sentences replaced and the one new Autonomy line put in; nothing else in them
+// changed. Each worker prompt carries the Autonomy pairs once; the build and finish prompts each carry one stop sentence.
+const CAUTIOUS_LINE = 'Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under `Assumptions:` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return exactly the PR body\'s Assumptions: lines, all of them, in the assumptions array of your structured result (empty when there are none): the wave\'s list of assumptions for the human is built from that array, not from the PR body. On a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; changes a fixed decision or invariant; or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible.';
+const AUTONOMY_259: Array<[string, string]> = [
+  [
+    'Outside it, stop and ask (status blocked, the question in questions, and the PR opened as a draft with what you have).',
+    'Outside it, stop and ask only when no cautious way forward exists (status blocked, the question in questions, and the PR opened as a draft with what you have); when one exists, take it and keep working (see Cautious way forward below).',
+  ],
+  ['instead of replacing it.\nWhen you stop and ask,', `instead of replacing it.\n${CAUTIOUS_LINE}\nWhen you stop and ask,`],
+  ['in each question, so the escalation says', 'in each question, and why no cautious way forward exists, so the escalation says'],
+];
+const STOPS_259: Array<[string, string]> = [
+  ['if a choice falls outside the envelope; then list the question', 'if a choice falls outside the envelope and no cautious way forward exists; then list the question'],
+  ['a choice outside the envelope, and for nothing else', 'a choice outside the envelope with no cautious way forward, and for nothing else'],
+];
+function with259(snapshot: string): string {
+  let s = snapshot;
+  for (const [from, to] of AUTONOMY_259) {
+    expect(s.split(from)).toHaveLength(2);
+    s = s.replace(from, to);
+  }
+  for (const [from, to] of STOPS_259) s = s.replace(from, to);
+  return s;
+}
+const current = (snapshot: string) => with259(with257(snapshot));
 
 // Regenerated for the loop perf fixes (3 Nov 2026): the ownership sentence follows the project's rule on edits outside
 // owned files, and the quick check runs through the slot wrapper. Everything else is unchanged.
