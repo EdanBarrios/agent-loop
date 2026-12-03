@@ -54,12 +54,15 @@
 // run again, at most twice more, and the task is then parked naming the lock's holder.
 // v2.5.9: a choice outside the decision envelope stops a worker only when no cautious way forward exists (a choice inside
 // the envelope that leaves the human-only matter undecided). The worker takes it and records it under Assumptions: in the
-// PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block, and result.assumptions
-// lists every line for review after the wave.
+// PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block (since 2.5.10 a PR that
+// records any assumption loses the fast lane: see v2.5.10 below), and result.assumptions lists every line for review after
+// the wave.
 // v2.5.10: a Lane: fast PR that records assumptions loses the fast lane, so the critic reviews them before the merge. Any
 // source sends it there on its own: the task's record (every worker round's structured lines), this round's worker result,
 // or the PR body's Assumptions block as the facts relay read it (its own field, or its Decisions lines when they run into
-// the block). fastLaneEligible gives the reason.
+// the block). fastLaneEligible gives the reason. A facts answer without the assumptions array counts as no facts, so the
+// critic reviews the PR. Lines read from the PR body join the task's record (result.assumptions). A critic MERGE is not
+// reused for a CI-only change when a later round added an Assumptions line that MERGE did not see.
 
 export const meta = {
   name: 'wave-loop',
@@ -2087,12 +2090,13 @@ async function gatherFacts(t, w, tag, ph) {
   const factsLabel = `facts:${t.id} ${roundLabel(tag)}`
   const r = await ask(factsPrompt(t, w), { label: factsLabel, phase: ph.review, schema: FACTS_SCHEMA, ...RELAY_MODEL })
   if (!r) await probeAfterNull(factsLabel)
-  if (!r || r.status !== 'ran' || !Array.isArray(r.changedFiles)) return null
+  // 2.5.10: an answer without the assumptions array cannot show the PR records none, so it is no answer (fail closed).
+  if (!r || r.status !== 'ran' || !Array.isArray(r.changedFiles) || !Array.isArray(r.assumptions)) return null
   return {
     changedFiles: r.changedFiles,
     addedText: String(r.addedText || ''),
     decisions: Array.isArray(r.decisions) ? r.decisions : [],
-    assumptions: Array.isArray(r.assumptions) ? r.assumptions : [],
+    assumptions: r.assumptions,
     testCount: { before: parseCount(r.testCountBeforeOut), after: parseCount(r.testCountAfterOut) },
   }
 }
@@ -2122,7 +2126,7 @@ async function ciOnlySince(t, w, tag, ph, since) {
 // One review round: the critic and the CI wait run in parallel, combineVerdict decides.
 // approved: the previous round's MERGE critic result, if any (see ciOnlySince).
 // Returns { action: 'merge'|'fix'|'stop'|'nocritic'|'escalate', critic, ci, fixItems, notes, what, question }.
-async function reviewRound(t, w, tag, ph, approved) {
+async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   const st = taskState(t)
   let testEdits = null // the test-edits report of this round, 'unavailable', or null when no report was asked for
   let checklistEmpty = false
@@ -2172,6 +2176,7 @@ async function reviewRound(t, w, tag, ph, approved) {
       return { action: 'escalate', ...ciEscalation(d, ci) }
     }
     const [facts, report] = await Promise.all([factsP, testEditsReport(t, w, tag, ph)])
+    addBodyAssumptions(t.id, facts)
     testEdits = report
     const editsBlock = testEditsBlocks(report)
     if (facts && editsBlock) {
@@ -2206,7 +2211,14 @@ async function reviewRound(t, w, tag, ph, approved) {
   } else {
     ciP = awaitCi(t, w, tag, ph, false)
     ciP.catch(() => {})
-    if (approved && approved.verdict === 'MERGE' && SHA_RE.test(String(approved.prHeadSha || ''))) {
+    // 2.5.10: the MERGE is reused only for the Assumptions lines it saw; a line a fix or finish round added since is
+    // reviewed by the critic (item 8), whatever the diff.
+    const reusable = approved && approved.verdict === 'MERGE' && SHA_RE.test(String(approved.prHeadSha || ''))
+    const seen = new Set(Array.isArray(approvedAssumptions) ? approvedAssumptions : [])
+    const added = reusable ? taskAssumptions(t, w).filter((l) => !seen.has(l)) : []
+    if (added.length > 0) {
+      log(`${t.id} critic round ${tag}: not reused, ${added.length} assumption line(s) added since the approved head; the critic reviews them`)
+    } else if (reusable) {
       const delta = await ciOnlySince(t, w, tag, ph, approved.prHeadSha)
       if (delta) {
         skipped = { criticSkipped: 'ci-only', ciOnlyReason: String(delta.reason || '') }
@@ -2548,13 +2560,29 @@ function unionAssumptions(a, b) {
   return [...new Set([...assumptionLines(a), ...assumptionLines(b)])]
 }
 
+// 2.5.10: the lines the facts relay read from the PR body's Assumptions block (its own field, or Decisions lines that run
+// into the block) join the task's record, each once beside the workers' lines, so result.assumptions, a chain's count and
+// the scorecards list them even when no worker returned them.
+function addBodyAssumptions(id, facts) {
+  const pr = results[id] && results[id].pr
+  if (!pr || !facts) return
+  pr.assumptions = unionAssumptions(pr.assumptions, recordedAssumptions(facts.assumptions, facts.decisions))
+}
+
+// 2.5.10: the task's Assumptions lines now, each once: its record and this round's worker result.
+function taskAssumptions(t, w) {
+  return unionAssumptions(results[t.id] && results[t.id].pr && results[t.id].pr.assumptions, w && w.assumptions)
+}
+
 // Review and merge until the PR is merged, reverted or parked. Returns { w, state: 'merged'|'reverted'|'parked' }.
 async function reviewAndMerge(t, initialWorker, ph) {
   let w = initialWorker
   let approved = null // the last critic MERGE, kept while later rounds only fix CI (see ciOnlySince)
+  let approvedAssumptions = [] // 2.5.10: the task's Assumptions lines when that MERGE was given
   for (let round = 1; round <= FIX_ROUNDS; round++) {
-    const rr = await reviewRound(t, w, round, ph, approved)
+    const rr = await reviewRound(t, w, round, ph, approved, approvedAssumptions)
     approved = rr.critic && rr.critic.verdict === 'MERGE' ? rr.critic : null
+    approvedAssumptions = approved ? taskAssumptions(t, w) : []
     let items
     let notes
     if (rr.action === 'merge') {

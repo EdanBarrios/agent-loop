@@ -364,7 +364,12 @@ The three open questions of 2.5.9, as the maintainer decided them.
   the Decisions lines, so it now also returns the block's lines as `assumptions`, and Decisions lines that run into the
   block count too. A block that says only `none` records nothing. `fastLaneEligible()` in `claude/lib/lane.js` gives the
   reason, logged as `<task>: not fast lane, the critic reviews it: the PR records <n> assumption(s), so the critic reviews
-  them`. A Decisions problem is still the reason named when both apply.
+  them`. A Decisions problem is still the reason named when both apply. A facts answer without the `assumptions` array
+  counts as no facts, as one without `changedFiles` does, so the critic reviews the PR. Lines read from the PR body join
+  the task's record, each once beside the workers' lines, so they reach `result.assumptions`, a chain's count and both
+  scorecards. A critic MERGE is not reused for a CI-only change (`criticSkipped: 'ci-only'`) when a fix or finish round
+  added an Assumptions line since that MERGE: the critic reviews the new line, logged as `<task> critic round <n>: not
+  reused, <k> assumption line(s) added since the approved head; the critic reviews them`.
 - **A chain stops once 5 assumptions are waiting.** `chain-loop` goes on past waves that recorded assumptions, and adds
   up those recorded across the waves it has run (each wave result's `assumptions`; a result without the list counts 0).
   After each wave it checks, in this order, and the first that holds is `stoppedBecause`: `chain_off`
