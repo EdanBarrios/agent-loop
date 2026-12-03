@@ -254,7 +254,7 @@ const permission = { allowed: true, rule: 'Bash(node /x/.claude/scripts/merge-pr
 const preflightLine = ran({ outcome: 'error', exit: 4, mergeSha: null, message: 'could not read PR #0: no pull requests found', loopVersion: VERSION, baseSha: 'ab'.repeat(20), permission }, 4);
 const task = (id: string, deps: string[] = []) => ({ id, title: `Task ${id}`, branch: `task/${id}-slug`, deps, text: 'x', owns: 'y', notes: '' });
 const opened = (id: string, pr: number) => ({ status: 'opened', branch: `task/${id}-slug`, worktree: `/tmp/sim-wt/${id}`, filesChanged: ['a'], checkCommand: 'c', checkExitCode: 0, decisions: [], questions: [], prNumber: pr, prUrl: `https://example.test/pull/${pr}` });
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], findings: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], findings: [], notes: '' };
 const mergeRan = (sha: string) => ran({ outcome: 'merged', exit: 0, mergeSha: sha, mainSha: sha, ciState: 'green', failing: [], conflictFiles: [], revertPrUrl: null, message: 'merged', logTail: '', ciWaitMs: 1, mergeMs: 1, mainCheckMs: 1 });
 const chainFor = (id: string, pr: number, sha: string): Record<string, Answer> => ({
   [`worker:${id}`]: opened(id, pr),
@@ -370,11 +370,11 @@ describe('the integration review', () => {
 // The version
 // ---------------------------------------------------------------------------------------------------------------------
 describe('LOOP_VERSION', () => {
-  it('is 2.5.7 in package.json, wave-loop, chain-loop and the wave result', async () => {
-    expect(VERSION).toBe('2.5.7');
-    expect(waveSource).toContain("const LOOP_VERSION = '2.5.7'");
-    expect(readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.7'");
+  it('is 2.5.8 in package.json, wave-loop, chain-loop and the wave result', async () => {
+    expect(VERSION).toBe('2.5.8');
+    expect(waveSource).toContain("const LOOP_VERSION = '2.5.8'");
+    expect(readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.8'");
     const { out } = await runWave('/tmp/sim', [task('9.1')], chainFor('9.1', 7, 'm1'), { integrationGate: 'off' });
-    expect(out.loopVersion).toBe('2.5.7');
+    expect(out.loopVersion).toBe('2.5.8');
   });
 });

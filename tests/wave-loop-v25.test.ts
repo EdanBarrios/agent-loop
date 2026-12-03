@@ -68,7 +68,7 @@ const opened = (id: string, pr: number) => ({
   prNumber: pr,
   prUrl: `https://example.test/pull/${pr}`,
 });
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], findings: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], findings: [], notes: '' };
 const ciOf = (state: string, over: Json = {}) => ran({ state, failing: [], logTail: '', polls: 2, elapsedMs: 60000, ...over });
 const green = ciOf('green');
 const mergeRan = (over: Json = {}) => {
@@ -416,12 +416,12 @@ describe('3.5 (f) a merge result with outcome "locked" is a wait, not a refusal'
 });
 
 // ---- (e) version ----
-describe('3.5 (e) the loop version is 2.5.7 everywhere it is stamped', () => {
-  it('package.json, wave-loop and chain-loop agree on 2.5.7', () => {
-    expect(VERSION).toBe('2.5.7');
-    expect(source).toContain("const LOOP_VERSION = '2.5.7'");
+describe('3.5 (e) the loop version is 2.5.8 everywhere it is stamped', () => {
+  it('package.json, wave-loop and chain-loop agree on 2.5.8', () => {
+    expect(VERSION).toBe('2.5.8');
+    expect(source).toContain("const LOOP_VERSION = '2.5.8'");
     const chain = readFileSync(join(ROOT, 'claude', 'workflows', 'chain-loop.js'), 'utf8');
-    expect(chain).toContain("const LOOP_VERSION = '2.5.7'");
+    expect(chain).toContain("const LOOP_VERSION = '2.5.8'");
   });
 
   it('docs/OPERATING.md documents the new settings, scripts and human steps', () => {

@@ -76,7 +76,7 @@ async function runWave(answers: Record<string, Answer>, extra: { project?: Resul
 
 const base = { branch: 'feat/2.1', worktree: '/tmp/sim-wt/2.1', filesChanged: ['a'], checkCommand: 'c', decisions: [], questions: [] };
 const opened = { ...base, status: 'opened', checkExitCode: 0, prNumber: 7, prUrl: 'u' };
-const merge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
+const merge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], notes: '' };
 const fix = { ...merge, verdict: 'FIX', fixItems: [{ n: 1, what: 'x', provedBy: 'y', cause: 'defect' }] };
 const merged = { outcome: 'merged', details: 'ok', mergeSha: 'm', mainSha: 'm', checkOnMainExitCode: 0 };
 const green = { 'worker:2.1': opened, 'critic:2.1 r1': merge, 'merger:2.1': merged };

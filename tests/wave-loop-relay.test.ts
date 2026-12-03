@@ -77,7 +77,7 @@ const w1 = opened('9.1', 7);
 const w2 = opened('9.2', 8);
 const fixed1 = { ...w1 };
 
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], notes: '' };
 const criticFix = { ...criticMerge, verdict: 'FIX', fixItems: [{ n: 1, what: 'rename the helper', provedBy: 'the unit test', cause: 'defect' }], notes: 'one item' };
 const criticStop = { ...criticMerge, verdict: 'STOP', stopSection: 'Fixed decisions', notes: 'the spec contradicts itself' };
 
@@ -716,17 +716,18 @@ describe('2.1 fast lane: a Lane: fast task skips the critic', () => {
 });
 
 // 2.5.7 changes the merger prompt in exactly these places, and the snapshots are compared with them made: the temp-file
-// rule after the hard rules (every role prompt has it); the critic's reviewed head (abc1234, the fixture's, which was abc
-// before 2.5.7 made a real sha a condition of the merge) and the rule that only it or a commit built on it is merged; the
-// ancestry check after the CI check; and the merge pinned to the head that was checked.
+// rule after the hard rules (every role prompt has it); the critic's reviewed head (the fixture's, which was abc before 2.5.7
+// made a real sha a condition of the merge, and abc1234 before 2.5.8 made it a full 40-character one) and the rule that only
+// it or a commit built on it is merged; the ancestry check after the CI check; and the merge pinned to the head that was
+// checked.
 const TEMP_RULE = "Temporary files: write a PR body (for --body-file), a saved diff or any other temporary file only at a path unique to you, made with mktemp (f=$(mktemp)) or named with your task id; never at a fixed name such as /tmp/body.md or body.md in a scratchpad. The agents of a wave run in parallel and share /tmp and the session's scratchpad, so another agent can overwrite a fixed name between your write and your read: in one wave a PR got another PR's body that way.";
 function with257(snapshot: string): string {
   const edits: Array<[string, string]> = [
     ['No secrets, no real people, no street addresses in the repo.\n', `No secrets, no real people, no street addresses in the repo.\n${TEMP_RULE}\n`],
-    ['The critic returned MERGE at PR head abc. ', 'The critic returned MERGE at PR head abc1234: merge only that commit or a commit built on it (your sync merge from main, or commits that only fixed CI). '],
+    ['The critic returned MERGE at PR head abc. ', 'The critic returned MERGE at PR head abc1234abc1234abc1234abc1234abc1234abc12: merge only that commit or a commit built on it (your sync merge from main, or commits that only fixed CI). '],
     [
       '3. Confirm CI is green: gh pr checks 7. If not green, outcome "failed" with details; do not merge.\n',
-      '3. Confirm CI is green: gh pr checks 7. If not green, outcome "failed" with details; do not merge. Then read the head to merge: gh pr view 7 --json headRefOid -q .headRefOid (call it <head>), and in /tmp/sim run git fetch origin, then git merge-base --is-ancestor abc1234 <head>. Exit 0 means <head> is the reviewed commit or built on it. Any other exit: outcome "failed" with details "head <head> is not built on the reviewed commit abc1234"; do not merge.\n',
+      '3. Confirm CI is green: gh pr checks 7. If not green, outcome "failed" with details; do not merge. Then read the head to merge: gh pr view 7 --json headRefOid -q .headRefOid (call it <head>), and in /tmp/sim run git fetch origin, then git merge-base --is-ancestor abc1234abc1234abc1234abc1234abc1234abc12 <head>. Exit 0 means <head> is the reviewed commit or built on it. Any other exit: outcome "failed" with details "head <head> is not built on the reviewed commit abc1234abc1234abc1234abc1234abc1234abc12"; do not merge.\n',
     ],
     ['4. gh pr merge 7 --merge --delete-branch. ', '4. gh pr merge 7 --merge --delete-branch --match-head-commit <head>. '],
   ];

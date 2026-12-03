@@ -121,7 +121,7 @@ const opened = (id: string, pr: number, localCheckMs = 120_000) => ({
   localCheckMs,
 });
 
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234abc1234abc1234abc1234abc1234abc12', checklist: [], fixItems: [], notes: '' };
 
 // What a relay returns: the command's stdout (one JSON line, as the scripts print) and its exit code.
 const ran = (line: unknown, exitCode = 0) => ({ status: 'ran', exitCode, stdout: `${JSON.stringify(line)}\n` });

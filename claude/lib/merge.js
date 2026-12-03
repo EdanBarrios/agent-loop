@@ -45,8 +45,10 @@ import { waitForCi } from './ci.js'
  * @property {number} [mainWaitMs]   verify mode: stop waiting after this long and report outcome 'pending' (exit 5), so a
  *                                   caller with a bounded command time can call again
  * @property {string} [reviewedSha]  the commit the critic reviewed (2.5.7): the merge is refused unless it is the head to be
- *                                   merged or an ancestor of it (checked before the sync and again on the synced head). Not a
- *                                   commit sha: an error before anything runs. Absent: no check (a merge by hand, the fast lane).
+ *                                   merged or an ancestor of it (checked before the sync and again on the synced head), and
+ *                                   (2.5.8) unless it is a commit of the PR branch: one already on origin/<base> is refused.
+ *                                   Not a full 40-character sha (2.5.8): an error before anything runs. Absent: no check (a
+ *                                   merge by hand, the fast lane).
  */
 
 /**
@@ -90,7 +92,10 @@ export const LOCK_YOUNG_MS = 10000
 export const LOCK_TAKEOVER_STALE_MS = 60000
 
 const WORKFLOW_DIR = '.github/workflows/'
-const SHA_RE = /^[0-9a-f]{7,64}$/
+/** A commit sha, abbreviated or full (--verify-main). */
+export const SHA_RE = /^[0-9a-f]{7,64}$/
+/** A full commit sha (2.5.8, the reviewed sha): a shorter hex string can resolve as a ref name before an object id. */
+export const FULL_SHA_RE = /^[0-9a-f]{40}$/
 const PR_FIELDS = 'title,state,headRefName,baseRefName,headRefOid,mergeStateStatus,mergeable'
 const READ_ONLY = /^(gh pr (view|checks)|gh run (list|view)|git (fetch origin|merge-base|rev-parse|diff --name-only))\b/
 
@@ -169,7 +174,7 @@ function parseJson(text) {
  *   reverted  red                                  (main was red; the revert PR merged and main is green again)
  *   pending   pending                              (verify mode only)
  *   error     null      nothing was merged
- *             unknown   merged, but main could not be verified
+ *             unknown   merged, but main could not be verified (mergeSha null when the merge commit could not be read, 2.5.8)
  *             red       merged, main red, and the revert failed or main is still red after it
  *   refused | locked | dry-run   null              (nothing was merged)
  * (merge-pr.js --state prints outcome 'state' from its own path, not from this function.)
@@ -231,8 +236,8 @@ export async function mergePr(opts, deps) {
     return result
   }
   const reviewed = opts.reviewedSha === undefined || opts.reviewedSha === null ? null : String(opts.reviewedSha)
-  if (reviewed !== null && !SHA_RE.test(reviewed)) {
-    result.message = `the reviewed sha must be a commit sha, got ${JSON.stringify(reviewed)}; nothing was merged.`
+  if (reviewed !== null && !FULL_SHA_RE.test(reviewed)) {
+    result.message = `the reviewed sha must be a full commit sha (40 characters), got ${JSON.stringify(reviewed)}; nothing was merged.`
     return result
   }
 
@@ -294,7 +299,11 @@ export async function mergePr(opts, deps) {
     }
     // 2.5.7: only the head the critic reviewed, or a commit built on it (the sync below, or CI-only commits after a skipped
     // critic round), is merged. Checked before the sync pushes anything, and again on the synced head, which is the one pinned.
-    if (reviewed !== null) await mustBuildOn(reviewed, headSha)
+    // 2.5.8: and only when the reviewed commit is one of the PR branch's, checked once, before the sync.
+    if (reviewed !== null) {
+      await mustBuildOn(reviewed, headSha)
+      await mustBeBranchCommit(reviewed)
+    }
     if (needSync) {
       const before = headSha
       headSha = await sync(headSha)
@@ -412,6 +421,22 @@ export async function mergePr(opts, deps) {
     const what = `the commit the critic reviewed (${reviewedSha})`
     const why = r.code === 1 ? `is not ${what} and is not built on it` : `cannot be shown to be ${what} or built on it (git merge-base exit ${r.code}: ${(r.stderr || r.stdout).trim().slice(0, 200)})`
     throw new Stop('refused', `PR #${n}'s head ${sha} ${why}, so nothing was merged. Commits after the reviewed one need a review first.`)
+  }
+
+  /**
+   * Refuse when `reviewed` is already on the base branch (2.5.8). Every head built on the base contains such a commit (the
+   * merge-base, or the base's head when it has not moved), so mustBuildOn would pass any head for it. git merge-base
+   * --is-ancestor exits 1 when the commit is not on origin/<base>, the only exit that passes; 0, or any exit that cannot
+   * tell, refuses.
+   * @param {string} reviewedSha
+   */
+  async function mustBeBranchCommit(reviewedSha) {
+    await fetchOnce()
+    const onBase = `origin/${base}`
+    const r = await run(`git merge-base --is-ancestor ${reviewedSha} ${sh(onBase)}`)
+    if (r.code === 1) return
+    const why = r.code === 0 ? `is already on ${onBase}: it is not a commit of PR #${n}'s branch, and every head built on ${onBase} contains it` : `cannot be shown to be off ${onBase} (git merge-base exit ${r.code}: ${(r.stderr || r.stdout).trim().slice(0, 200)})`
+    throw new Stop('refused', `The commit the critic reviewed (${reviewedSha}) ${why}, so nothing was merged. The review must name the PR's head.`)
   }
 
   /**
@@ -582,7 +607,8 @@ export async function mergePr(opts, deps) {
       throw new Stop(failure, `gh pr merge ${prNumber} was refused: ${(m.stderr || m.stdout).trim().slice(0, 500) || `exit ${m.code}`}`)
     }
     const sha = view && view.mergeCommit && view.mergeCommit.oid
-    if (!sha) throw new Stop('error', `PR #${prNumber} was merged but its merge commit could not be read.`)
+    // 2.5.8: something merged, so main is not verified ('unknown'); a revert PR's keeps the main check it has ('red').
+    if (!sha) throw new Stop('error', `PR #${prNumber} was merged but its merge commit could not be read.`, { mainCheck: result.mainCheck || 'unknown' })
     return sha
   }
 

@@ -1011,7 +1011,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.7'
+const LOOP_VERSION = '2.5.8'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1235,7 +1235,8 @@ const CRITIC_SCHEMA = {
     findings: FINDINGS_SCHEMA,
     notes: { type: 'string' },
   },
-  required: ['verdict', 'checklist', 'fixItems', 'findings', 'notes'],
+  // 2.5.8: prHeadSha is required, so an answer without it is a schema retry rather than a parked task.
+  required: ['verdict', 'prHeadSha', 'checklist', 'fixItems', 'findings', 'notes'],
 }
 
 const REALITY_SCHEMA = {
@@ -2211,10 +2212,13 @@ const mergeGate = {
   },
 }
 
-// The commit a critic answer says it reviewed, when it is a commit sha (SHA_RE, as ciOnlySince asks); null otherwise.
+// The commit a critic answer says it reviewed, when it is a full 40-character sha; null otherwise. 2.5.8: a shorter hex
+// string can resolve as a ref name before an object id, so merge-pr.js --reviewed-sha takes only a full one. ciOnlySince
+// still takes SHA_RE: a MERGE it reuses with a short sha is not merged either.
+const FULL_SHA_RE = /^[0-9a-f]{40}$/
 function reviewedSha(critic) {
   const s = critic && typeof critic.prHeadSha === 'string' ? critic.prHeadSha.trim() : ''
-  return SHA_RE.test(s) ? s : null
+  return FULL_SHA_RE.test(s) ? s : null
 }
 
 // How a check on main that left main unverified ended, from the merge script's line (2.5.7).
@@ -2236,10 +2240,11 @@ async function mergeStep(t, w, rr, ph, reopen) {
   const label = `merger:${t.id}${reopen ? ' reopen' : ''}`
   // v2.5.7: a merge on a critic MERGE carries the commit the critic reviewed (its prHeadSha; a CI-only round carries the
   // earlier MERGE's), and merge-pr.js --reviewed-sha refuses a head that is not that commit or built on it. A critic answer
-  // with no commit sha fails closed: nothing is merged and the task escalates (cause other). The fast lane has no critic.
+  // with no full commit sha (40 characters since 2.5.8) fails closed: nothing is merged and the task escalates (cause other).
+  // The fast lane has no critic.
   const reviewed = rr.critic ? reviewedSha(rr.critic) : null
   if (rr.critic && !reviewed) {
-    return failedMerge(r, 'critic MERGE without a reviewed head sha: not merged', `The critic's MERGE gave no commit sha as prHeadSha (${JSON.stringify(rr.critic.prHeadSha === undefined ? null : rr.critic.prHeadSha)}), so the head it reviewed is not known and PR #${w.prNumber} was not merged. Relaunch the wave (it re-runs parked tasks), or check the PR's head against the review and merge it by hand with merge-pr.js --reviewed-sha <sha>.`)
+    return failedMerge(r, 'critic MERGE without a reviewed head sha: not merged', `The critic's MERGE gave no full commit sha (40 characters) as prHeadSha (${JSON.stringify(rr.critic.prHeadSha === undefined ? null : rr.critic.prHeadSha)}), so the head it reviewed is not known and PR #${w.prNumber} was not merged. Relaunch the wave (it re-runs parked tasks), or check the PR's head against the review and merge it by hand with merge-pr.js --reviewed-sha <sha>.`)
   }
   if (MERGER_AGENT) {
     const m = await withMergeLock(() => ask(mergerPrompt(t, w, reviewed), { label, phase: ph.merge, schema: MERGER_SCHEMA, ...MODELS.merger }))
@@ -2294,9 +2299,10 @@ async function mergeStep(t, w, rr, ph, reopen) {
     }
     // 2.5.7: without --defer-main (no mainCi) the script checks main inside this relay. Exit 4 after a merge (main could not be
     // verified, or is still red after its one revert) leaves main unverified, as a deferred check that ends in an error does.
-    // It is marked here, under the lock, so the next merge sees it.
+    // It is marked here, under the lock, so the next merge sees it. 2.5.8: so does exit 4 after a merge whose merge commit
+    // could not be read (mergeSha null, mainCheck 'unknown'), with or without mainCi: no --verify-main can run on it.
     const exitNow = Number.isInteger(line.exit) ? line.exit : x.exitCode
-    if (line.mainCheck !== 'deferred' && line.mergeSha && exitNow === 4) mergeGate.markUnverified(t.id, endedWith(line))
+    if (line.mainCheck !== 'deferred' && (line.mergeSha || line.mainCheck === 'unknown') && exitNow === 4) mergeGate.markUnverified(t.id, endedWith(line))
     if (SETTLE_MAIN && line.outcome === 'merged' && line.mainCheck === 'deferred') releaseMain = mergeGate.beginWatch(t.id)
     return { kind: 'ran', x, line }
   })

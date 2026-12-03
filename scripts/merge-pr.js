@@ -23,7 +23,10 @@
 // --reviewed-sha <sha> (2.5.7; wave-loop passes the commit the critic reviewed): the merge is refused (outcome 'refused',
 // exit 2, nothing merged or pushed) unless that commit is the head to merge or an ancestor of it, so the loop's own sync
 // merge from main and CI-only commits still pass. Checked before the sync and again on the synced head. Without it nothing
-// is checked (a merge by hand). Only with a merge: not with --verify-main or --state.
+// is checked (a merge by hand). Only with a merge: not with --verify-main or --state. Since 2.5.8 it must be all 40
+// characters, and a commit already on origin/<base> (the merge-base, say) is refused too. One race gets a push: a head
+// force-replaced between `gh pr view` and `git fetch` can get the sync push before the second check refuses; nothing is
+// merged.
 // The project config is read from <repo>/.claude/loop.local.json (syncPolicy, mainCi, install, check, checkMutates,
 // worktrees, maxBuilders, trailer, mergeLockStaleMin, mergeLockWaitMin, reuseTreeCi).
 // The merge lock (v2.5) is taken here, not by the caller: a directory <git common dir>/agent-loop-merge.lock holding
@@ -42,7 +45,7 @@ import { readFileSync, writeSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { availableParallelism, cpus, homedir, hostname, loadavg, tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { LOCK_NAME, machineLoad, makeLock, mergePr } from '../claude/lib/merge.js';
+import { FULL_SHA_RE, LOCK_NAME, machineLoad, makeLock, mergePr, SHA_RE } from '../claude/lib/merge.js';
 import { checkPermission, MANAGED_SETTINGS_PATHS } from '../claude/lib/permission.js';
 
 const USAGE = 'usage: node scripts/merge-pr.js <pr> --repo <path> [--worktree <path>] [--dry-run] [--defer-main] [--reviewed-sha <sha>] | <pr> --repo <path> --verify-main <sha> [--timeout-min <m>] | <pr> --repo <path> --state';
@@ -69,10 +72,10 @@ for (let i = 0; i < args.length; i++) {
   else if (!args[i].startsWith('--') && pr === null) pr = args[i];
   else usageProblem = true;
 }
-if (verifyMain !== null && (dryRun || deferMain || !/^[0-9a-f]{7,64}$/.test(verifyMain))) usageProblem = true;
+if (verifyMain !== null && (dryRun || deferMain || !SHA_RE.test(verifyMain))) usageProblem = true;
 if (!(timeoutMin > 0)) usageProblem = true;
 if (stateOnly && (dryRun || deferMain || verifyMain !== null || worktree !== null)) usageProblem = true;
-if (reviewedSha !== null && (!/^[0-9a-f]{7,64}$/.test(reviewedSha) || verifyMain !== null || stateOnly)) usageProblem = true;
+if (reviewedSha !== null && (!FULL_SHA_RE.test(reviewedSha) || verifyMain !== null || stateOnly)) usageProblem = true;
 if (usageProblem || pr === null || !/^\d+$/.test(pr) || repo === null) {
   fail(USAGE);
 }
