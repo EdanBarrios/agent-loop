@@ -249,7 +249,7 @@ describe('2.5.6 (c) the round record', () => {
 
   it('a fast-lane round has no critic answer: both null', async () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
-    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a line', decisions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a line', decisions: [], assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
     const { out, calls } = await runWave({ ...chainFor('9.1', 7), 'facts:9.1 r1': facts }, { project: FAST, tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })] });
     expect(calls.filter((c) => c.startsWith('critic:'))).toEqual([]);
     expect(out.tasks['9.1'].rounds[0]).toMatchObject({ lane: 'fast', verdict: 'MERGE', prHeadSha: null, criticModel: null });

@@ -174,7 +174,7 @@ describe('2.5.7 (2) the merge carries the head the critic reviewed', () => {
 
   it('a fast-lane merge has no critic, so it carries no reviewed sha', async () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
-    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a line', decisions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a line', decisions: [], assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
     const { calls, prompts, out } = await runWave({ ...chainFor('9.1', 7), 'facts:9.1 r1': facts }, { project: FAST, tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })] });
     expect(calls.filter((c) => c.startsWith('critic:'))).toEqual([]);
     expect(prompts['merger:9.1'][0]).toContain(mergeCommand);

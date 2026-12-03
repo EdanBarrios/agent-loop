@@ -91,6 +91,7 @@ describe('2.5.10 (1) a fast-lane PR that records assumptions goes to the critic'
     changedFiles: ['docs/notes/a.md'],
     addedText: 'a synthetic added line',
     decisions: ['D1 | keep the wording | the conventional default | yes'],
+    assumptions: [],
     testCountBeforeOut: '40\n',
     testCountAfterOut: '41\n',
     ...over,
@@ -190,6 +191,97 @@ describe('2.5.10 (1) a fast-lane PR that records assumptions goes to the critic'
     // 2.5.9's instruction for the Decisions block is unchanged.
     expect(prompt).toContain('up to the first blank line, the Assumptions: line or the next heading');
     expect(r.opts['facts:9.1 r1'][0].schema?.properties?.assumptions).toEqual({ type: 'array', items: { type: 'string' } });
+  });
+});
+
+// ---- 1, fix round: three routes where an assumption still skipped review or went uncounted ----
+describe('2.5.10 (1, fix round) no route skips the review of an assumption or leaves one out of the record', () => {
+  const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
+  const fast = { tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })], project: FAST };
+  const baseFacts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+  const fastRun = (worker: Json, facts: Json) =>
+    runWave({ 'worker:9.1': opened('9.1', 7, worker), 'ci:9.1 r1': green, 'facts:9.1 r1': facts, 'critic:9.1 r1': criticMerge, 'merger:9.1': mergeRan() }, fast);
+  const critics = (calls: string[]) => calls.filter((c) => c.startsWith('critic:'));
+
+  it('a facts answer with status ran but no assumptions array is unusable: the critic reviews the PR', async () => {
+    for (const assumptions of [undefined, null, 'none', { A1: PRIVACY }]) {
+      const facts = assumptions === undefined ? { ...baseFacts } : { ...baseFacts, assumptions };
+      const r = await fastRun({ assumptions: [] }, facts);
+      expect(critics(r.calls), JSON.stringify(assumptions)).toEqual(['critic:9.1 r1']);
+      expect(r.logs).toContain('9.1: fast-lane facts unavailable, the critic reviews it');
+      expect(r.out.state).toEqual({ '9.1': 'merged' });
+    }
+  });
+
+  it('control: the same answer with assumptions: [] keeps the fast lane', async () => {
+    const r = await fastRun({ assumptions: [] }, { ...baseFacts, assumptions: [] });
+    expect(critics(r.calls)).toEqual([]);
+    expect(r.out.tasks['9.1'].rounds[0]).toMatchObject({ verdict: 'MERGE', lane: 'fast' });
+  });
+
+  it('lines read only from the PR body join the task\'s record, so result.assumptions lists them', async () => {
+    const r = await fastRun({ assumptions: [] }, { ...baseFacts, assumptions: ['Assumptions:', `- ${PRIVACY}`, `- ${FEED}`] });
+    expect(critics(r.calls)).toEqual(['critic:9.1 r1']);
+    expect(r.out.assumptions).toEqual([
+      { task: '9.1', pr: 7, line: PRIVACY },
+      { task: '9.1', pr: 7, line: FEED },
+    ]);
+    expect(r.out.tasks['9.1'].pr.assumptions).toEqual([PRIVACY, FEED]);
+  });
+
+  it('a body line the worker also returned is listed once; Decisions lines that run into the block count too', async () => {
+    const both = await fastRun({ assumptions: [PRIVACY] }, { ...baseFacts, assumptions: [PRIVACY, FEED] });
+    expect(both.out.assumptions.map((a: Json) => a.line)).toEqual([PRIVACY, FEED]);
+    const runIn = await fastRun({ assumptions: [] }, { ...baseFacts, decisions: ['D1 | keep the wording | the conventional default | yes', 'Assumptions:', FEED], assumptions: [] });
+    expect(runIn.out.assumptions).toEqual([{ task: '9.1', pr: 7, line: FEED }]);
+  });
+
+  it('control: a fast-lane task whose body records none adds nothing to the result', async () => {
+    const r = await fastRun({ assumptions: [] }, { ...baseFacts, assumptions: [] });
+    expect(r.out.assumptions).toEqual([]);
+  });
+
+  // The reused-MERGE route: the critic said MERGE but CI was red, a fix round followed, and the next round's change is
+  // CI-only, so the earlier MERGE would be reused without a critic (criticSkipped: 'ci-only').
+  const reuse = (first: string[], fix: Json, extra: Record<string, Answer> = {}) =>
+    runWave({
+      'worker:9.1': opened('9.1', 7, { assumptions: first }),
+      'ci:9.1 r1': ran({ state: 'red', failing: ['prettier'], logTail: 'Code style issues found', polls: 1, elapsedMs: 1000 }),
+      'critic:9.1 r1': criticMerge,
+      'worker:9.1 fix1': opened('9.1', 7, fix),
+      'ci:9.1 r2': green,
+      'delta:9.1 r2': ran({ ciOnly: true, since: SHA, head: 'cd'.repeat(20), reason: '1 formatting-only commit', commits: 1, files: [] }),
+      'critic:9.1 r2': criticMerge,
+      'merger:9.1': mergeRan(),
+      ...extra,
+    });
+
+  it('a MERGE is not reused when a fix round added an assumption line the approved round did not have', async () => {
+    const r = await reuse([PRIVACY], { assumptions: [PRIVACY, FEED] });
+    expect(critics(r.calls)).toEqual(['critic:9.1 r1', 'critic:9.1 r2']);
+    expect(r.out.tasks['9.1'].rounds[1].criticSkipped).toBeUndefined();
+    expect(r.logs).toContain('9.1 critic round 2: not reused, 1 assumption line(s) added since the approved head; the critic reviews them');
+    expect(r.out.state).toEqual({ '9.1': 'merged' });
+    expect(r.out.assumptions.map((a: Json) => a.line)).toEqual([PRIVACY, FEED]);
+  });
+
+  it('nor when the fix round\'s own finish round added one', async () => {
+    const r = await reuse([], { checkExitCode: -1, assumptions: [] }, { 'worker:9.1 finish1': opened('9.1', 7, { assumptions: [FEED] }) });
+    expect(critics(r.calls)).toEqual(['critic:9.1 r1', 'critic:9.1 r2']);
+    expect(r.out.tasks['9.1'].rounds[1].criticSkipped).toBeUndefined();
+  });
+
+  it('control: with no new line the MERGE is still reused, whether the approved round had assumptions or not', async () => {
+    for (const [first, fix] of [
+      [[PRIVACY], [PRIVACY]],
+      [[PRIVACY], []],
+      [[], []],
+    ] as Array<[string[], string[]]>) {
+      const r = await reuse(first, { assumptions: fix });
+      expect(critics(r.calls), JSON.stringify([first, fix])).toEqual(['critic:9.1 r1']);
+      expect(r.out.tasks['9.1'].rounds[1]).toMatchObject({ round: 2, verdict: 'MERGE', criticSkipped: 'ci-only' });
+      expect(r.logs).toContain('9.1 critic round 2: skipped (CI-only change)');
+    }
   });
 });
 

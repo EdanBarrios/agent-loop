@@ -316,7 +316,7 @@ describe('2.5.9 (3) a PR body with a Decisions and an Assumptions block parses i
 
   it('the bundled check in the workflow: a fast-lane PR whose facts run into the Assumptions block goes to the critic for the assumption (2.5.10)', async () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
-    const facts = (decisions: string[]) => ({ status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions, testCountBeforeOut: '40\n', testCountAfterOut: '41\n' });
+    const facts = (decisions: string[]) => ({ status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions, assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' });
     const fast = { tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })], project: FAST };
 
     const taken = await runWave({ ...chainFor('9.1', 7), 'facts:9.1 r1': facts(['D1 | keep the wording | the conventional default | yes', 'Assumptions:', PRIVACY]) }, fast);
