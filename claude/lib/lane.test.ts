@@ -210,3 +210,60 @@ describe('path matcher (shared with the critic owned-paths check)', () => {
     expect(filesOutsideOwns(['a/x.js', 'b/y.js'], 'Owns `a/x.js`, `c/`.')).toEqual(['b/y.js']);
   });
 });
+
+// 2.5.10: a PR that records assumptions loses the fast lane, so the critic reviews them before the merge (checklist
+// item 8) instead of a human only after it. Fail closed: the worker's structured lines, the PR body's Assumptions block,
+// or Decisions lines that run into that block each send the PR to the critic on their own.
+describe('fastLaneEligible: recorded assumptions (2.5.10)', () => {
+  const A1 = 'A1 | which privacy wording ships? | a clearly marked placeholder string | replace the placeholder with the approved text';
+  const A2 = 'A2 | may the live feed be enabled? | left switched off | set feed.enabled in the config';
+  const refused = (n: number) => ({ eligible: false, reason: `the PR records ${n} assumption(s), so the critic reviews them` });
+  const HEADINGS = ['Assumptions:', 'Assumptions', '## Assumptions', '### Assumptions:', '**Assumptions:**', '**Assumptions**:'];
+
+  it('refuses a PR whose worker recorded assumptions, naming how many', () => {
+    expect(fastLaneEligible(input({ assumptions: [A1] }))).toEqual(refused(1));
+    expect(fastLaneEligible(input({ assumptions: [`- ${A1}`, '', `* ${A2}`] }))).toEqual(refused(2));
+  });
+
+  it('control: no assumptions, an empty list, a block that says none, or no field at all keeps the fast lane', () => {
+    for (const assumptions of [undefined, null, [], '', ['Assumptions:', 'none'], ['n/a'], ['## Assumptions', '- None.']]) {
+      const r = fastLaneEligible(input({ assumptions }));
+      expect(r.eligible, `${JSON.stringify(assumptions)}: ${r.reason}`).toBe(true);
+    }
+  });
+
+  it('refuses a PR body Assumptions block in every heading form decisionLines recognises', () => {
+    for (const heading of HEADINGS) {
+      expect(fastLaneEligible(input({ assumptions: [heading, `- ${A1}`] })), heading).toEqual(refused(1));
+      expect(fastLaneEligible(input({ assumptions: `${heading}\n- ${A1}\n- ${A2}` })), heading).toEqual(refused(2));
+    }
+  });
+
+  it('counts a line given twice (the worker array and the PR body block) once', () => {
+    expect(fastLaneEligible(input({ assumptions: [A1, 'Assumptions:', `- ${A1}`] }))).toEqual(refused(1));
+  });
+
+  it('refuses when the Decisions lines run into an Assumptions block, in every heading form', () => {
+    for (const heading of HEADINGS) {
+      const r = fastLaneEligible(input({ decisions: ['D1 | use segment-aware prefixes | the spec says prefixes | yes', heading, A1] }));
+      expect(r, heading).toEqual(refused(1));
+    }
+  });
+
+  it('control: Decisions lines with no Assumptions heading are never counted as assumptions', () => {
+    const r = fastLaneEligible(input({ decisions: ['Decisions:', 'D1 | use segment-aware prefixes | the spec says prefixes | yes', 'D2 | name the flag showLabels | matches the other flags | yes'] }));
+    expect(r.eligible, r.reason).toBe(true);
+  });
+
+  it('a Decisions problem is still the reason given when both apply', () => {
+    const r = fastLaneEligible(input({ decisions: ['D2 | rotate the secret | the old one leaked | yes'], assumptions: [A1] }));
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toContain('decision D2 is outside the envelope');
+  });
+
+  it('the eligible reason says no assumptions were recorded', () => {
+    const r = fastLaneEligible(input());
+    expect(r.eligible).toBe(true);
+    expect(r.reason).toContain('no assumptions recorded');
+  });
+});

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain JavaScript module with JSDoc
-import { firstPassRate, shouldContinue } from './chain.js';
+import { assumptionsCap, assumptionsWaiting, firstPassRate, shouldContinue } from './chain.js';
 
 // Runs the chain-loop workflow script (the bundled file, as the runtime would) with a stubbed workflow().
 // The stub answers by wave id, so a test scripts each wave's result and asserts which waves ran, in what
@@ -298,5 +298,127 @@ describe('chain: firstPassRate', () => {
     expect(firstPassRate({ tasks: {} })).toBe(1);
     expect(firstPassRate({})).toBe(1);
     expect(firstPassRate({ tasks: { a: t([]) } })).toBe(0);
+  });
+});
+
+// 2.5.10: a chain goes on past waves that recorded assumptions, but stops once the assumptions recorded across its waves
+// reach project.maxAssumptions (default 5), so later waves do not keep building on cautious choices no human has read.
+describe('chain-loop: assumptions waiting (2.5.10)', () => {
+  const lines = (wave: string, n: number) => Array.from({ length: n }, (_, i) => ({ task: `${wave}.1`, pr: 7, line: `A${i + 1} | question ${i + 1} | cautious choice | how to change it` }));
+  const withA = (wave: string, n: number, over: Any = {}) => ({ ...waveResult(wave, over), assumptions: lines(wave, n) });
+
+  it('stops with assumptions_cap after the wave that brings the total to 5; remaining lists the waves not run', async () => {
+    const { out, calls, logs } = await runChain({ waves: ['1', '2', '3'], answers: { '1': withA('1', 3), '2': withA('2', 2), '3': withA('3', 0) } });
+    expect(calls.map((c) => c.args.wave)).toEqual(['1', '2']);
+    expect(out.stoppedBecause).toBe('assumptions_cap');
+    expect(out.remaining).toEqual(['3']);
+    expect(out.waves.map((w: Any) => w.wave)).toEqual(['1', '2']);
+    expect(logs).toContain('Chain after wave 1: gate PASS, first-pass 100%, 3 assumption(s) waiting (cap 5), continue to wave 2');
+    expect(logs).toContain('Chain after wave 2: gate PASS, first-pass 100%, 5 assumption(s) waiting (cap 5), stop (assumptions_cap)');
+  });
+
+  it('control: 4 across the waves, one below the cap, never stops the chain', async () => {
+    const { out, calls } = await runChain({ waves: ['1', '2', '3'], answers: { '1': withA('1', 2), '2': withA('2', 2), '3': withA('3', 0) } });
+    expect(calls.map((c) => c.args.wave)).toEqual(['1', '2', '3']);
+    expect(out.stoppedBecause).toBe('complete');
+    expect(out.remaining).toEqual([]);
+  });
+
+  it('stops at exactly the cap in one wave, and above it', async () => {
+    for (const n of [5, 7]) {
+      const { out, calls } = await runChain({ waves: ['1', '2', '3'], answers: { '1': withA('1', n), '2': withA('2', 0), '3': withA('3', 0) } });
+      expect(calls.map((c) => c.args.wave), String(n)).toEqual(['1']);
+      expect(out.stoppedBecause).toBe('assumptions_cap');
+      expect(out.remaining).toEqual(['2', '3']);
+    }
+  });
+
+  it('project.maxAssumptions overrides the cap: 2 stops at 2, 10 lets 9 through and stops at 10', async () => {
+    const two = await runChain({ project: { ...project, maxAssumptions: 2 }, waves: ['1', '2'], answers: { '1': withA('1', 2), '2': withA('2', 0) } });
+    expect(two.out.stoppedBecause).toBe('assumptions_cap');
+    expect(two.out.remaining).toEqual(['2']);
+    expect(two.logs).toContain('Chain after wave 1: gate PASS, first-pass 100%, 2 assumption(s) waiting (cap 2), stop (assumptions_cap)');
+    const below = await runChain({ project: { ...project, maxAssumptions: 2 }, waves: ['1', '2'], answers: { '1': withA('1', 1), '2': withA('2', 0) } });
+    expect(below.out.stoppedBecause).toBe('complete');
+
+    const ten = await runChain({ project: { ...project, maxAssumptions: 10 }, waves: ['1', '2', '3'], answers: { '1': withA('1', 5), '2': withA('2', 4), '3': withA('3', 0) } });
+    expect(ten.out.stoppedBecause).toBe('complete');
+    expect(ten.calls).toHaveLength(3);
+    const tenStop = await runChain({ project: { ...project, maxAssumptions: 10 }, waves: ['1', '2', '3'], answers: { '1': withA('1', 5), '2': withA('2', 5), '3': withA('3', 0) } });
+    expect(tenStop.out.stoppedBecause).toBe('assumptions_cap');
+    expect(tenStop.out.remaining).toEqual(['3']);
+  });
+
+  it('a wave result with no assumptions key counts 0', async () => {
+    const none = await runChain({ waves: ['1', '2', '3'], answers: { '1': waveResult('1'), '2': waveResult('2'), '3': waveResult('3') } });
+    expect('assumptions' in waveResult('1')).toBe(false);
+    expect(none.out.stoppedBecause).toBe('complete');
+    expect(none.logs.some((l) => l.includes('assumption'))).toBe(false);
+    const mixed = await runChain({ waves: ['1', '2', '3'], answers: { '1': waveResult('1'), '2': withA('2', 5), '3': waveResult('3') } });
+    expect(mixed.out.stoppedBecause).toBe('assumptions_cap');
+    expect(mixed.out.remaining).toEqual(['3']);
+  });
+
+  it('the stop reasons before it keep their order: a wave that fails or stops for another reason names that one', async () => {
+    const fail = await runChain({ waves: ['1', '2'], answers: { '1': withA('1', 5, { gate: 'FAIL' }), '2': withA('2', 0) } });
+    expect(fail.out.stoppedBecause).toBe('gate_fail');
+    const esc = await runChain({ waves: ['1', '2'], answers: { '1': withA('1', 5, { escalations: [{ task: '1.1', what: 'critic STOP' }] }), '2': withA('2', 0) } });
+    expect(esc.out.stoppedBecause).toBe('escalation');
+    const low = await runChain({ waves: ['1', '2'], answers: { '1': withA('1', 5, { firstRound: ['MERGE', 'FIX'] }), '2': withA('2', 0) } });
+    expect(low.out.stoppedBecause).toBe('first_pass_low');
+    const learning = await runChain({ project: { ...project, chain: { after: '2' } }, waves: ['1', '2'], answers: { '1': withA('1', 5), '2': withA('2', 0) } });
+    expect(learning.out.stoppedBecause).toBe('learning_gate');
+    const off = await runChain({ project: { ...project, chain: false }, waves: ['1', '2'], answers: { '1': withA('1', 5), '2': withA('2', 0) } });
+    expect(off.out.stoppedBecause).toBe('chain_off');
+  });
+
+  it('the last wave reaching the cap ends the chain as complete: no wave is left to stop', async () => {
+    const { out } = await runChain({ waves: ['1', '2'], answers: { '1': withA('1', 0), '2': withA('2', 6) } });
+    expect(out.stoppedBecause).toBe('complete');
+    expect(out.remaining).toEqual([]);
+  });
+});
+
+describe('chain: assumptions in shouldContinue (2.5.10)', () => {
+  const pass = { wave: '1', gate: 'PASS', escalations: [] };
+
+  it('stops with assumptions_cap at 5 or more waiting, goes below, and with no count given', () => {
+    expect(shouldContinue(pass, {}, '2', 1, 5)).toEqual({ go: false, reason: 'assumptions_cap' });
+    expect(shouldContinue(pass, {}, '2', 1, 6).reason).toBe('assumptions_cap');
+    expect(shouldContinue(pass, {}, '2', 1, 4)).toEqual({ go: true, reason: null });
+    expect(shouldContinue(pass, {}, '2', 1, 0).go).toBe(true);
+    expect(shouldContinue(pass, {}, '2', 1)).toEqual({ go: true, reason: null });
+  });
+
+  it('project.maxAssumptions sets the cap', () => {
+    expect(shouldContinue(pass, { maxAssumptions: 1 }, '2', 1, 1).reason).toBe('assumptions_cap');
+    expect(shouldContinue(pass, { maxAssumptions: 1 }, '2', 1, 0).go).toBe(true);
+    expect(shouldContinue(pass, { maxAssumptions: 8 }, '2', 1, 7).go).toBe(true);
+    expect(shouldContinue(pass, { maxAssumptions: 8 }, '2', 1, 8).reason).toBe('assumptions_cap');
+  });
+
+  it('comes after every existing reason', () => {
+    expect(shouldContinue(pass, { chain: false }, '2', 1, 9).reason).toBe('chain_off');
+    expect(shouldContinue({ ...pass, escalations: [{ what: 'reality_gap R1' }] }, {}, '2', 1, 9).reason).toBe('reality_gap');
+    expect(shouldContinue({ ...pass, gate: 'FAIL' }, {}, '2', 1, 9).reason).toBe('gate_fail');
+    expect(shouldContinue({ ...pass, escalations: [{ what: 'x' }] }, {}, '2', 1, 9).reason).toBe('escalation');
+    expect(shouldContinue({ ...pass, wave: '0' }, {}, '1', 1, 9).reason).toBe('learning_gate');
+    expect(shouldContinue(pass, {}, '2', 0.5, 9).reason).toBe('first_pass_low');
+  });
+
+  it('assumptionsCap: a whole number of at least 1, else 5', () => {
+    expect(assumptionsCap({})).toBe(5);
+    expect(assumptionsCap(undefined)).toBe(5);
+    expect(assumptionsCap({ maxAssumptions: 2 })).toBe(2);
+    expect(assumptionsCap({ maxAssumptions: 50 })).toBe(50);
+    for (const m of [0, -1, 2.5, '3', null, Number.NaN, Number.POSITIVE_INFINITY]) expect(assumptionsCap({ maxAssumptions: m }), String(m)).toBe(5);
+  });
+
+  it('assumptionsWaiting: the sum of each wave result\'s assumptions, a missing or malformed list counting 0', () => {
+    const a = (n: number) => ({ assumptions: Array.from({ length: n }, (_, i) => ({ task: '1.1', pr: 1, line: `A${i}` })) });
+    expect(assumptionsWaiting([a(2), a(3)])).toBe(5);
+    expect(assumptionsWaiting([a(1), {}, { assumptions: null }, { assumptions: 'A1 | q | c | h' }, null, a(2)])).toBe(3);
+    expect(assumptionsWaiting([])).toBe(0);
+    expect(assumptionsWaiting(undefined)).toBe(0);
   });
 });
