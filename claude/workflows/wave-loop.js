@@ -56,6 +56,10 @@
 // the envelope that leaves the human-only matter undecided). The worker takes it and records it under Assumptions: in the
 // PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block, and result.assumptions
 // lists every line for review after the wave.
+// v2.5.10: a Lane: fast PR that records assumptions loses the fast lane, so the critic reviews them before the merge. Any
+// source sends it there on its own: the task's record (every worker round's structured lines), this round's worker result,
+// or the PR body's Assumptions block as the facts relay read it (its own field, or its Decisions lines when they run into
+// the block). fastLaneEligible gives the reason.
 
 export const meta = {
   name: 'wave-loop',
@@ -628,8 +632,9 @@ function combineVerdict(criticVerdict, ci) {
 // @bundle-start lane
 // generated from claude/lib/lane.js by scripts/bundle-workflows.js: do not edit
 // Fast-lane check: decides whether a task may skip the critic. Pure functions, no I/O: the workflow
-// supplies every input (changed files, added diff text, test counts, Decisions lines, the CI result),
-// the worker reports none of them. The rules are the spec's "Fast lane" fixed decision.
+// supplies every input (changed files, added diff text, test counts, Decisions and Assumptions lines, the CI result),
+// the worker reports none of them, except its Assumptions lines (2.5.10), which can only send a PR to the critic. The
+// rules are the spec's "Fast lane" fixed decision.
 // The path matcher here also serves the critic's owned-paths check.
 
 
@@ -647,6 +652,8 @@ function combineVerdict(criticVerdict, ci) {
  * @property {string[]} changedFiles     from `gh pr view --json files`
  * @property {string} addedText          added lines of `gh pr diff`
  * @property {string[]|string} decisions the PR body's `Decisions:` lines (id | choice | reason | reversible)
+ * @property {string[]|string} [assumptions] 2.5.10: the `Assumptions:` lines the PR records (the workers' structured lines and
+ *                                         the PR body's block, as the facts relay read it); any line sends the PR to the critic
  * @property {{ forbiddenStrings?: string[], fastLane?: FastLaneConfig }} project
  * @property {{ state?: string }} ci     the waitForCi result
  * @property {{ before: number, after: number }} testCount  from fastLane.testCountCommand on the default branch and on the PR head
@@ -801,6 +808,16 @@ function assumptionLines(assumptions) {
   return out;
 }
 
+/**
+ * 2.5.10: every Assumptions line a PR records, each once: the given lines (a worker's array, or a PR body block with or
+ * without its heading) and an `Assumptions:` block inside the Decisions text, when that text runs into one. Decisions text
+ * counts only under an Assumptions heading, so a decision line is never read as an assumption.
+ */
+function recordedAssumptions(assumptions, decisions) {
+  const inDecisions = rawLines(decisions).some((l) => ASSUMPTIONS_HEADING.test(l)) ? assumptionLines(decisions) : [];
+  return [...new Set([...assumptionLines(assumptions), ...inDecisions])];
+}
+
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
   // 'invariant' and 'fixed_decision' appear in benign sentences ("touches no invariant"); the deny
   // paths and the forbidden strings guard those, and the critic's STOP rule still applies elsewhere.
@@ -847,7 +864,7 @@ function decisionProblem(decisions) {
  * @returns {{ eligible: boolean, reason: string }}
  */
 function fastLaneEligible(input) {
-  const { task, changedFiles, addedText, decisions, project, ci, testCount, laneUsedInWave } = input || {};
+  const { task, changedFiles, addedText, decisions, assumptions, project, ci, testCount, laneUsedInWave } = input || {};
   const no = (reason) => ({ eligible: false, reason });
   const cfg = project?.fastLane ?? {};
 
@@ -885,9 +902,13 @@ function fastLaneEligible(input) {
   const problem = decisionProblem(decisions);
   if (problem) return no(problem);
 
+  // 2.5.10: a PR that records assumptions goes to the critic, which checks each line (item 8) before the merge.
+  const recorded = recordedAssumptions(assumptions, decisions);
+  if (recorded.length > 0) return no(`the PR records ${recorded.length} assumption(s), so the critic reviews them`);
+
   return {
     eligible: true,
-    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope (${used + 1} of ${cap} this wave)`,
+    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope, no assumptions recorded (${used + 1} of ${cap} this wave)`,
   };
 }
 // @bundle-end lane
@@ -1071,7 +1092,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.9'
+const LOOP_VERSION = '2.5.10'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1351,6 +1372,7 @@ const FACTS_SCHEMA = {
     changedFiles: { type: 'array', items: { type: 'string' } },
     addedText: { type: 'string' },
     decisions: { type: 'array', items: { type: 'string' } },
+    assumptions: { type: 'array', items: { type: 'string' } },
     testCountBeforeOut: { type: 'string' },
     testCountAfterOut: { type: 'string' },
     note: { type: 'string' },
@@ -2055,10 +2077,10 @@ You gather facts about one pull request of the ${NAME} repository for a determin
 Work from ${REPO} (cd there first). Run these commands, one after the other:
 1. gh pr view ${n} --json files -q '.files[].path'  -> changedFiles: one array entry per path.
 2. gh pr diff ${n}  -> addedText: every added line (lines starting with a single + that are not the +++ header), the leading + removed, joined with newlines, verbatim.
-3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line, the Assumptions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such block.
+3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line, the Assumptions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such block. From the same body -> assumptions: the lines under its Assumptions heading (written as Assumptions:, as ## Assumptions or in bold as **Assumptions:**), up to the Decisions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such heading.
 4. cd ${REPO} && ${cmd}  -> testCountBeforeOut: its stdout, verbatim.
 5. cd ${wt} && ${cmd}  -> testCountAfterOut: its stdout, verbatim.
-If the permission system denies a command, or a command cannot be run, return status "blocked" with the reason in note and stop; do not try another way. Otherwise return status "ran" with the five fields.`
+If the permission system denies a command, or a command cannot be run, return status "blocked" with the reason in note and stop; do not try another way. Otherwise return status "ran" with the six fields.`
 }
 
 async function gatherFacts(t, w, tag, ph) {
@@ -2070,6 +2092,7 @@ async function gatherFacts(t, w, tag, ph) {
     changedFiles: r.changedFiles,
     addedText: String(r.addedText || ''),
     decisions: Array.isArray(r.decisions) ? r.decisions : [],
+    assumptions: Array.isArray(r.assumptions) ? r.assumptions : [],
     testCount: { before: parseCount(r.testCountBeforeOut), after: parseCount(r.testCountAfterOut) },
   }
 }
@@ -2159,6 +2182,8 @@ async function reviewRound(t, w, tag, ph, approved) {
         changedFiles: facts.changedFiles,
         addedText: facts.addedText,
         decisions: facts.decisions,
+        // 2.5.10: every Assumptions line the PR records sends it to the critic (fail closed: any one source is enough).
+        assumptions: unionAssumptions(unionAssumptions(results[t.id].pr && results[t.id].pr.assumptions, w.assumptions), facts.assumptions),
         project: P,
         ci,
         testCount: facts.testCount,

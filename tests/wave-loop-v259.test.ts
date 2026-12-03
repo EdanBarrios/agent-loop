@@ -238,7 +238,7 @@ describe('2.5.9 (3) decisionProblem ignores Assumptions lines', () => {
     expect(decisionProblem([PRIVACY])).toMatch(/A1 is outside the envelope/);
   });
 
-  it('fastLaneEligible takes a Decisions block that runs into an Assumptions block', () => {
+  it('fastLaneEligible reads a Decisions block that runs into an Assumptions block: the decision passes, the assumption goes to the critic (2.5.10)', () => {
     const input = (decisions: string[]) => ({
       task: { id: '9.1', lane: 'fast', owns: ['docs/notes/'] },
       changedFiles: ['docs/notes/a.md'],
@@ -249,7 +249,7 @@ describe('2.5.9 (3) decisionProblem ignores Assumptions lines', () => {
       testCount: { before: 40, after: 41 },
       laneUsedInWave: 0,
     });
-    expect(fastLaneEligible(input([D1, 'Assumptions:', PRIVACY])).eligible).toBe(true);
+    expect(fastLaneEligible(input([D1, 'Assumptions:', PRIVACY]))).toEqual({ eligible: false, reason: 'the PR records 1 assumption(s), so the critic reviews them' });
     expect(fastLaneEligible(input([SECRET, 'Assumptions:', PRIVACY])).eligible).toBe(false);
   });
 });
@@ -314,13 +314,15 @@ describe('2.5.9 (3) a PR body with a Decisions and an Assumptions block parses i
     expect(assumptionLines(undefined)).toEqual([]);
   });
 
-  it('the bundled check in the workflow: a fast-lane PR whose facts run into the Assumptions block still takes the fast lane', async () => {
+  it('the bundled check in the workflow: a fast-lane PR whose facts run into the Assumptions block goes to the critic for the assumption (2.5.10)', async () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
     const facts = (decisions: string[]) => ({ status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions, testCountBeforeOut: '40\n', testCountAfterOut: '41\n' });
     const fast = { tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })], project: FAST };
 
     const taken = await runWave({ ...chainFor('9.1', 7), 'facts:9.1 r1': facts(['D1 | keep the wording | the conventional default | yes', 'Assumptions:', PRIVACY]) }, fast);
-    expect(taken.calls.filter((c) => c.startsWith('critic:'))).toEqual([]);
+    // 2.5.10: the PR records an assumption, so it loses the fast lane; tests/wave-loop-v2510.test.ts checks that the logged
+    // reason is the assumption and not a decision outside the envelope.
+    expect(taken.calls.filter((c) => c.startsWith('critic:'))).toEqual(['critic:9.1 r1']);
     expect(taken.out.state).toEqual({ '9.1': 'merged' });
     // The relay is told where the Decisions block ends.
     expect(taken.prompts['facts:9.1 r1'][0]).toContain('up to the first blank line, the Assumptions: line or the next heading');
@@ -479,12 +481,12 @@ describe('2.5.9 (5) docs/OPERATING.md', () => {
 });
 
 // ---- 6. the version ----
-describe('2.5.9 (6) the loop version is 2.5.9', () => {
+describe('2.5.9 (6) the loop version is 2.5.10', () => {
   it('package.json, wave-loop, chain-loop and the wave result agree', async () => {
-    expect(LOOP_VERSION).toBe('2.5.9');
-    expect(source).toContain("const LOOP_VERSION = '2.5.9'");
-    expect(readFileSync(join(root, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.9'");
+    expect(LOOP_VERSION).toBe('2.5.10');
+    expect(source).toContain("const LOOP_VERSION = '2.5.10'");
+    expect(readFileSync(join(root, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.10'");
     const { out } = await runWave(chainFor('9.1', 7));
-    expect(out.loopVersion).toBe('2.5.9');
+    expect(out.loopVersion).toBe('2.5.10');
   });
 });
