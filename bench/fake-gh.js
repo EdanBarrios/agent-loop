@@ -50,7 +50,7 @@ const runUrl = (id) => `https://${REPO}/actions/runs/${id}`;
 const JSON_OPTS = [['json', null, 'str'], ['jq', 'q', 'str']];
 const PR_FIELDS = [
   'number', 'title', 'state', 'body', 'headRefName', 'baseRefName', 'headRefOid', 'mergeStateStatus', 'mergeable',
-  'mergeCommit', 'mergedAt', 'files', 'commits', 'comments',
+  'mergeCommit', 'mergedAt', 'files', 'commits', 'comments', 'isCrossRepository',
 ];
 const CHECK_FIELDS = ['name', 'state', 'bucket', 'link', 'workflow'];
 const RUN_FIELDS = ['databaseId', 'status', 'conclusion', 'name'];
@@ -407,6 +407,7 @@ function prField(ctx, pr, field) {
     case 'headRefOid': return pr.headRefOid;
     case 'mergedAt': return pr.mergedAt ?? null;
     case 'mergeCommit': return pr.mergeCommit ?? null;
+    case 'isCrossRepository': return false; // the bench has one repository and no forks (merge-pr.js asks, 2.5.7)
     case 'mergeable': return mergeableOf(ctx, pr);
     case 'mergeStateStatus': {
       if (pr.state !== 'OPEN') return 'UNKNOWN';

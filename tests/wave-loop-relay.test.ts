@@ -77,7 +77,7 @@ const w1 = opened('9.1', 7);
 const w2 = opened('9.2', 8);
 const fixed1 = { ...w1 };
 
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
 const criticFix = { ...criticMerge, verdict: 'FIX', fixItems: [{ n: 1, what: 'rename the helper', provedBy: 'the unit test', cause: 'defect' }], notes: 'one item' };
 const criticStop = { ...criticMerge, verdict: 'STOP', stopSection: 'Fixed decisions', notes: 'the spec contradicts itself' };
 
@@ -86,6 +86,9 @@ const ran = (line: unknown, exitCode = 0) => ({ status: 'ran', exitCode, stdout:
 // The answer of the dep-state relay (2.5.0): each id has a merged PR whose merge commit is on the default branch.
 const depsMerged = (...ids: string[]) => ran({ tasks: Object.fromEntries(ids.map((id, i) => [id, { merged: true, pr: 40 + i, mergeSha: `c0ffee${i}`, onDefault: true, reason: null }])) });
 const ciOf = (state: string, over: Json = {}) => ran({ state, failing: [], logTail: '', polls: 2, elapsedMs: 60000, ...over });
+// ci-only.js after a fix round that followed a MERGE (2.5.7: the critic's MERGE carries a real sha, so round 2 asks it
+// first): the fix changed code, so the critic reviews round 2.
+const notCiOnly = ran({ ciOnly: false, reason: 'the fix changed code' });
 const mergeLine = (over: Json = {}) => ({
   outcome: 'merged',
   exit: 0,
@@ -332,6 +335,7 @@ describe('2.1 combining the critic and CI', () => {
       'ci:9.1 r1': ciOf('red', { failing: ['lint'], logTail: 'src/a.js: no-unused-vars' }),
       'worker:9.1 fix1': fixed1,
       'ci:9.1 r2': green,
+      'delta:9.1 r2': notCiOnly,
       'critic:9.1 r2': criticMerge,
     });
     expect(calls.filter((c) => c.startsWith('worker:'))).toEqual(['worker:9.1', 'worker:9.1 fix1']);
@@ -470,7 +474,7 @@ describe('2.1 exit codes of merge-pr.js', () => {
   it('exit 2 with conflict files starts one worker fix round naming the files and the syncConflicts rule', async () => {
     const conflict = mergeRan({ outcome: 'refused', exit: 2, mergeSha: null, mainSha: null, ciState: 'green', conflictFiles: ['ratchet.json', 'src/x.ts'], message: 'sync conflict' });
     const { out, calls, prompts, escalations } = await runWave(
-      { ...happy, 'merger:9.1': seq(conflict, mergeRan()), 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge },
+      { ...happy, 'merger:9.1': seq(conflict, mergeRan()), 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'delta:9.1 r2': notCiOnly, 'critic:9.1 r2': criticMerge },
       { project: { syncConflicts: 'ratchet.json, by taking the higher value' } },
     );
     const fixPrompt = prompts['worker:9.1 fix1'][0];
@@ -484,7 +488,7 @@ describe('2.1 exit codes of merge-pr.js', () => {
 
   it('a second conflict escalates instead of starting another conflict round', async () => {
     const conflict = mergeRan({ outcome: 'refused', exit: 2, mergeSha: null, conflictFiles: ['ratchet.json'], message: 'sync conflict' });
-    const { calls, escalations } = await runWave({ ...happy, 'merger:9.1': conflict, 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge });
+    const { calls, escalations } = await runWave({ ...happy, 'merger:9.1': conflict, 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'delta:9.1 r2': notCiOnly, 'critic:9.1 r2': criticMerge });
     expect(calls.filter((c) => c.startsWith('worker:'))).toEqual(['worker:9.1', 'worker:9.1 fix1']);
     expect(escalations).toHaveLength(1);
     expect(escalations[0].what).toMatch(/conflict/i);
@@ -492,7 +496,7 @@ describe('2.1 exit codes of merge-pr.js', () => {
 
   it('exit 2 with red CI is a FIX naming the failing check', async () => {
     const red = mergeRan({ outcome: 'refused', exit: 2, mergeSha: null, ciState: 'red', failing: ['unit'], logTail: 'expected 2 to be 3', message: 'CI is red' });
-    const { out, prompts } = await runWave({ ...happy, 'merger:9.1': seq(red, mergeRan()), 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge });
+    const { out, prompts } = await runWave({ ...happy, 'merger:9.1': seq(red, mergeRan()), 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'delta:9.1 r2': notCiOnly, 'critic:9.1 r2': criticMerge });
     expect(prompts['worker:9.1 fix1'][0]).toContain('CI failed on the PR head: unit');
     expect(out.gate).toBe('PASS');
   });
@@ -588,15 +592,15 @@ describe('2.1 project.merger = agent restores only the merger agent', () => {
 
   it('keeps the CI relay and combineVerdict: red CI is still a FIX', async () => {
     const { calls } = await runWave(
-      { 'worker:9.1': w1, 'ci:9.1 r1': ciOf('red', { failing: ['check'] }), 'critic:9.1 r1': criticMerge, 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge, 'merger:9.1': mergedAgent },
+      { 'worker:9.1': w1, 'ci:9.1 r1': ciOf('red', { failing: ['check'] }), 'critic:9.1 r1': criticMerge, 'worker:9.1 fix1': fixed1, 'ci:9.1 r2': green, 'delta:9.1 r2': notCiOnly, 'critic:9.1 r2': criticMerge, 'merger:9.1': mergedAgent },
       { ...agentMode, withPreflight: false },
     );
-    expect(calls).toEqual(['worker:9.1', 'ci:9.1 r1', 'test-edits:9.1 r1', 'critic:9.1 r1', 'worker:9.1 fix1', 'ci:9.1 r2', 'test-edits:9.1 r2', 'critic:9.1 r2', 'merger:9.1']);
+    expect(calls).toEqual(['worker:9.1', 'ci:9.1 r1', 'test-edits:9.1 r1', 'critic:9.1 r1', 'worker:9.1 fix1', 'ci:9.1 r2', 'delta:9.1 r2', 'test-edits:9.1 r2', 'critic:9.1 r2', 'merger:9.1']);
   });
 
   it('the merger prompt equals the stored v2 snapshot (main CI configured)', async () => {
     const { prompts } = await runWave({ 'worker:9.1': { ...w1, prUrl: 'u' }, 'ci:9.1 r1': green, 'critic:9.1 r1': criticMerge, 'merger:9.1': mergedAgent }, { project: { merger: 'agent', mainCi: 'check', syncPolicy: 'conflict' }, withPreflight: false });
-    expect(prompts['merger:9.1'][0]).toBe(V2_MERGER_MAIN_CI);
+    expect(prompts['merger:9.1'][0]).toBe(with257(V2_MERGER_MAIN_CI));
   });
 
   it('the merger prompt equals the stored v2 snapshot (local check, always sync)', async () => {
@@ -604,7 +608,7 @@ describe('2.1 project.merger = agent restores only the merger agent', () => {
       { 'worker:9.1': { ...w1, prUrl: 'u' }, 'ci:9.1 r1': green, 'critic:9.1 r1': criticMerge, 'merger:9.1': mergedAgent },
       { project: { merger: 'agent', mainCi: '', syncPolicy: 'always', checkMutates: ['ratchet.json'], syncConflicts: 'ratchet.json by taking the higher value' }, withPreflight: false },
     );
-    expect(prompts['merger:9.1'][0]).toBe(V2_MERGER_LOCAL);
+    expect(prompts['merger:9.1'][0]).toBe(with257(V2_MERGER_LOCAL));
   });
 });
 
@@ -710,6 +714,29 @@ describe('2.1 fast lane: a Lane: fast task skips the critic', () => {
     expect(calls).toEqual(['preflight:merge', 'preflight:isolation', 'worker:9.1', 'ci:9.1 r1', 'test-edits:9.1 r1', 'critic:9.1 r1', 'merger:9.1']);
   });
 });
+
+// 2.5.7 changes the merger prompt in exactly these places, and the snapshots are compared with them made: the temp-file
+// rule after the hard rules (every role prompt has it); the critic's reviewed head (abc1234, the fixture's, which was abc
+// before 2.5.7 made a real sha a condition of the merge) and the rule that only it or a commit built on it is merged; the
+// ancestry check after the CI check; and the merge pinned to the head that was checked.
+const TEMP_RULE = "Temporary files: write a PR body (for --body-file), a saved diff or any other temporary file only at a path unique to you, made with mktemp (f=$(mktemp)) or named with your task id; never at a fixed name such as /tmp/body.md or body.md in a scratchpad. The agents of a wave run in parallel and share /tmp and the session's scratchpad, so another agent can overwrite a fixed name between your write and your read: in one wave a PR got another PR's body that way.";
+function with257(snapshot: string): string {
+  const edits: Array<[string, string]> = [
+    ['No secrets, no real people, no street addresses in the repo.\n', `No secrets, no real people, no street addresses in the repo.\n${TEMP_RULE}\n`],
+    ['The critic returned MERGE at PR head abc. ', 'The critic returned MERGE at PR head abc1234: merge only that commit or a commit built on it (your sync merge from main, or commits that only fixed CI). '],
+    [
+      '3. Confirm CI is green: gh pr checks 7. If not green, outcome "failed" with details; do not merge.\n',
+      '3. Confirm CI is green: gh pr checks 7. If not green, outcome "failed" with details; do not merge. Then read the head to merge: gh pr view 7 --json headRefOid -q .headRefOid (call it <head>), and in /tmp/sim run git fetch origin, then git merge-base --is-ancestor abc1234 <head>. Exit 0 means <head> is the reviewed commit or built on it. Any other exit: outcome "failed" with details "head <head> is not built on the reviewed commit abc1234"; do not merge.\n',
+    ],
+    ['4. gh pr merge 7 --merge --delete-branch. ', '4. gh pr merge 7 --merge --delete-branch --match-head-commit <head>. '],
+  ];
+  let out = snapshot;
+  for (const [from, to] of edits) {
+    expect(out.split(from)).toHaveLength(2);
+    out = out.replace(from, to);
+  }
+  return out;
+}
 
 // The v2 merger prompts, captured from the v2 wave-loop.js (origin/main before task 2.1) for the project and task above.
 const V2_MERGER_MAIN_CI = "You are the merger for the Sim repository. \nRepository: /tmp/sim (GitHub o/r, default branch main, gh is authenticated). The main checkout stays on main; do not run git checkout in /tmp/sim.\nRead first: CLAUDE.md; then the wave 9 section of docs/spec.md and anything your task names.\nHard rules: never commit to main. Never run git push --force or --force-with-lease (denied). Never push to main directly (denied). Do not start background processes. No secrets, no real people, no street addresses in the repo.\nNo generated files are expected to change beyond what the task touches.\nCommit messages end with exactly this line, even if a session reminder names a different model: Co-Authored-By: Claude <noreply@anthropic.com>\nThe commit-on-main hook blocks any git commit or git push command whose text names the default branch. When you commit a sync merge of the default branch into your branch, use the message \"Sync branch with upstream before merge\" and never write the default branch's name in a git commit or git push command.\n\n\nMerge PR #7 (u, branch feat/9.1, worktree /tmp/sim-wt/9.1) for task 9.1: T. The critic returned MERGE at PR head abc. You hold the merge lock: no other merge is running.\nSteps:\n1. cd /tmp/sim && git pull --ff-only (the checkout is on main). Run gh pr view 7 --json mergeable -q .mergeable. If it prints MERGEABLE, skip to step 3: the branch need not contain the latest main, the check on main after the merge is the test of the combination.\n2. If it prints CONFLICTING (or UNKNOWN after three tries 10 s apart): cd into the worktree, git pull --ff-only, then git merge main (no rebase; force pushes are denied). Any conflict: stop, report it in the PR body, and return outcome \"failed\" with the file list. Commit the merge with the message \"Sync branch with upstream before merge\" plus the trailer line (do not name the default branch in the commit command; the hook blocks it), push with a plain git push, then wait for CI: gh pr checks 7 --watch --fail-fast (up to 15 minutes).\n3. Confirm CI is green: gh pr checks 7. If not green, outcome \"failed\" with details; do not merge.\n4. gh pr merge 7 --merge --delete-branch. If GitHub refuses, outcome \"failed\" with the exact message. (Exit code 1 only because the local branch is checked out in a worktree is fine; confirm with gh pr view --json state.)\n5. cd /tmp/sim && git pull --ff-only; record the merge sha (git rev-parse HEAD). Do not run npm run check locally. Wait for the \"check\" workflow run on main for that sha: gh run list --branch main --workflow check --commit <mergeSha> --json databaseId,status,conclusion (retry every 20 s until the run appears, up to 3 minutes), then gh run watch <databaseId> --exit-status (up to 15 minutes). checkOnMainExitCode is 0 when the conclusion is success, else 1 with the last 40 lines of gh run view <databaseId> --log-failed as checkOnMainTail.\n6. If the check on main is red: git worktree add /tmp/sim-wt/revert-9.1 -b revert/9.1 main, git revert -m 1 <mergeSha> there, push, open a PR titled \"Revert 9.1: T (check red on main)\" with the failing output in the body, merge it the same way, pull main, and return outcome \"reverted\" with revertPrUrl and the failure tail. Never push to main directly.\n7. Otherwise return outcome \"merged\" with mergeSha, mainSha and checkOnMainExitCode 0.\nFinally remove the task worktree: cd /tmp/sim && git worktree remove --force /tmp/sim-wt/9.1 && git worktree prune && git branch -D feat/9.1 (ignore errors). Leave /tmp/sim on main. Do not edit source files.";

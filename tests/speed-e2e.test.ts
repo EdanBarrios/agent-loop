@@ -121,7 +121,7 @@ const opened = (id: string, pr: number, localCheckMs = 120_000) => ({
   localCheckMs,
 });
 
-const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' };
+const criticMerge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
 
 // What a relay returns: the command's stdout (one JSON line, as the scripts print) and its exit code.
 const ran = (line: unknown, exitCode = 0) => ({ status: 'ran', exitCode, stdout: `${JSON.stringify(line)}\n` });
@@ -150,6 +150,8 @@ const mergeRan = (over: Json = {}) => {
 const blocked = (note = 'Permission to run this command was denied.') => ({ status: 'blocked', note });
 const preflightOk = ran({ outcome: 'error', exit: 4, mergeSha: null, message: 'could not read PR #0: no pull requests found', loopVersion: LOOP_VERSION }, 4);
 const green = ciOf('green');
+// ci-only.js after a fix round that followed a MERGE: the fix changed code, so the critic reviews round 2.
+const notCiOnly = ran({ ciOnly: false, reason: 'the fix changed code' });
 
 // The read-only facts the fast-lane relay gathers: the changed files stay inside Owns and the test count rises.
 const facts = {
@@ -188,6 +190,7 @@ describe('2.T four-task fake wave: pending CI, red CI, fast lane and an ordinary
       'critic:9.2 r1': criticMerge,
       'worker:9.2 fix1': opened('9.2', 8, 60_000),
       'ci:9.2 r2': green,
+      'delta:9.2 r2': notCiOnly,
       'critic:9.2 r2': criticMerge,
       'merger:9.2': mergeRan(),
       // 9.3: a fast-lane task, eligible: no critic.
@@ -301,7 +304,7 @@ describe('2.T the merge script reports a problem after the review', () => {
   it('a sync conflict starts exactly one worker fix round, then merges', async () => {
     const conflict = mergeRan({ outcome: 'refused', exit: 2, mergeSha: null, mainSha: null, conflictFiles: ['ratchet.json', 'src/x.ts'], message: 'sync conflict' });
     const { out, calls, prompts, escalations } = await runWave(
-      { ...happy, 'merger:9.1': seq(conflict, mergeRan()), 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge },
+      { ...happy, 'merger:9.1': seq(conflict, mergeRan()), 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'delta:9.1 r2': notCiOnly, 'critic:9.1 r2': criticMerge },
       [task('9.1')],
     );
     expect(calls.filter((c) => c.startsWith('worker:'))).toEqual(['worker:9.1', 'worker:9.1 fix1']);

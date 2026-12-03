@@ -44,6 +44,9 @@ import { waitForCi } from './ci.js'
  *                                   local check) on it and revert once on red. Nothing is merged in this mode.
  * @property {number} [mainWaitMs]   verify mode: stop waiting after this long and report outcome 'pending' (exit 5), so a
  *                                   caller with a bounded command time can call again
+ * @property {string} [reviewedSha]  the commit the critic reviewed (2.5.7): the merge is refused unless it is the head to be
+ *                                   merged or an ancestor of it (checked before the sync and again on the synced head). Not a
+ *                                   commit sha: an error before anything runs. Absent: no check (a merge by hand, the fast lane).
  */
 
 /**
@@ -87,6 +90,7 @@ export const LOCK_YOUNG_MS = 10000
 export const LOCK_TAKEOVER_STALE_MS = 60000
 
 const WORKFLOW_DIR = '.github/workflows/'
+const SHA_RE = /^[0-9a-f]{7,64}$/
 const PR_FIELDS = 'title,state,headRefName,baseRefName,headRefOid,mergeStateStatus,mergeable'
 const READ_ONLY = /^(gh pr (view|checks)|gh run (list|view)|git (fetch origin|merge-base|rev-parse|diff --name-only))\b/
 
@@ -226,6 +230,11 @@ export async function mergePr(opts, deps) {
     result.message = `cannot read config: project.mergeMethod must be "merge" or "squash", not ${JSON.stringify(method)}`
     return result
   }
+  const reviewed = opts.reviewedSha === undefined || opts.reviewedSha === null ? null : String(opts.reviewedSha)
+  if (reviewed !== null && !SHA_RE.test(reviewed)) {
+    result.message = `the reviewed sha must be a commit sha, got ${JSON.stringify(reviewed)}; nothing was merged.`
+    return result
+  }
 
   /** Run one command; in a dry run a write call is recorded and not made. */
   const run = async (command, cwd = repo) => {
@@ -283,7 +292,14 @@ export async function mergePr(opts, deps) {
     } else {
       throw new Stop('error', `unknown syncPolicy "${policy}"`)
     }
-    if (needSync) headSha = await sync(headSha)
+    // 2.5.7: only the head the critic reviewed, or a commit built on it (the sync below, or CI-only commits after a skipped
+    // critic round), is merged. Checked before the sync pushes anything, and again on the synced head, which is the one pinned.
+    if (reviewed !== null) await mustBuildOn(reviewed, headSha)
+    if (needSync) {
+      const before = headSha
+      headSha = await sync(headSha)
+      if (reviewed !== null && headSha !== before) await mustBuildOn(reviewed, headSha)
+    }
 
     // 2. Wait for CI on the head that will be merged.
     const tCi = now()
@@ -382,6 +398,20 @@ export async function mergePr(opts, deps) {
     } finally {
       result.lockWaitMs += elapsed()
     }
+  }
+
+  /**
+   * Refuse unless `reviewed` is `sha` or an ancestor of it (2.5.7). git merge-base --is-ancestor exits 0 for that, 1 for a
+   * commit that is not, and anything else when it cannot tell (an unknown commit): every exit but 0 refuses.
+   * @param {string} reviewedSha @param {string} sha
+   */
+  async function mustBuildOn(reviewedSha, sha) {
+    await fetchOnce()
+    const r = await run(`git merge-base --is-ancestor ${reviewedSha} ${sh(sha || 'unknown')}`)
+    if (r.code === 0) return
+    const what = `the commit the critic reviewed (${reviewedSha})`
+    const why = r.code === 1 ? `is not ${what} and is not built on it` : `cannot be shown to be ${what} or built on it (git merge-base exit ${r.code}: ${(r.stderr || r.stdout).trim().slice(0, 200)})`
+    throw new Stop('refused', `PR #${n}'s head ${sha} ${why}, so nothing was merged. Commits after the reviewed one need a review first.`)
   }
 
   /**
@@ -485,7 +515,7 @@ export async function mergePr(opts, deps) {
 
   /** Verify mode: the PR is merged at `sha` already (a deferred main check); verify the default branch, revert once on red. */
   async function verifyOnly(sha) {
-    if (!/^[0-9a-f]{7,64}$/.test(sha)) throw new Stop('error', `--verify-main needs a commit sha, got "${sha}"`)
+    if (!SHA_RE.test(sha)) throw new Stop('error', `--verify-main needs a commit sha, got "${sha}"`)
     const pr = await readPr()
     if (pr.state !== 'MERGED') throw new Stop('error', `PR #${n} is ${pr.state}, not MERGED; --verify-main checks a merge that was made.`)
     base = pr.baseRefName
@@ -623,6 +653,7 @@ export async function mergePr(opts, deps) {
   /**
    * Open one revert PR, merge it only when its CI is green, and check the default branch again. No second revert.
    * A revert PR for this PR from an earlier run (any state) means that run reverted, or began to: none is opened (2.5.6).
+   * A PR from a fork with that branch name is not one (2.5.7).
    * wave-loop runs --verify-main once more when its relay printed no JSON line, and that run may be the one whose output
    * was lost after it reverted. A list that cannot be read is not proof: no revert is made then either.
    */
@@ -634,8 +665,11 @@ export async function mergePr(opts, deps) {
     if (!Array.isArray(priorList)) {
       throw new Stop('error', `PR #${n} is merged (${mergeSha}) and the default branch is red, but gh pr list --head ${branch} could not be read (${(prior.stderr || prior.stdout || `exit ${prior.code}`).trim().slice(0, 200)}), so an earlier revert cannot be ruled out; no revert was made.`)
     }
-    if (priorList.length) {
-      const seen = priorList.map((p) => `#${p && p.number} (${p && p.state ? p.state : 'state unknown'})`).join(', ')
+    // 2.5.7: --head also matches a fork's branch of that name. A fork's PR is not a revert this loop made, so it does not
+    // count; one whose origin is not shown does (fails closed).
+    const ours = priorList.filter((p) => !(p && p.isCrossRepository === true))
+    if (ours.length) {
+      const seen = ours.map((p) => `#${p && p.number} (${p && p.state ? p.state : 'state unknown'})`).join(', ')
       throw new Stop('error', `PR #${n} already has a revert PR from an earlier run: ${seen}; no second revert. Check the default branch by hand.`)
     }
     await must('git fetch origin', repo, 'git fetch origin')
@@ -692,10 +726,11 @@ export async function mergePr(opts, deps) {
 /**
  * The command revert() runs to find a revert PR for PR `n` from an earlier run (2.5.6). Exported so the bench's fake gh
  * is tested against the exact string: it serves only the --json fields it knows (tests/bench-fake-gh.test.ts).
+ * isCrossRepository (2.5.7) tells a fork's PR with the same branch name apart.
  * @param {number|string} n
  */
 export function revertListCommand(n) {
-  return `gh pr list --head revert/pr-${n} --state all --json number,state`
+  return `gh pr list --head revert/pr-${n} --state all --json number,state,isCrossRepository`
 }
 
 const WORKFLOW_FORBIDDEN = ['github.event_name', 'github.event.', 'github.ref', 'secrets.', 'vars.', 'schedule:']

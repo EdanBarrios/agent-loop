@@ -190,7 +190,8 @@ Relaunches (2.3.1):
   5. For runs with a canary scan, such as an external oracle's, the scan is clean.
 
   Then merge one PR at a time with the merge script, the way the relay runs it: alone and in the foreground,
-  `node <repo>/.claude/scripts/merge-pr.js <pr> --repo <repo> --worktree <the task's worktree>`. It prints one JSON
+  `node <repo>/.claude/scripts/merge-pr.js <pr> --repo <repo> --worktree <the task's worktree> --reviewed-sha <prHeadSha>`
+  (since 2.5.7 the script then refuses a head that is not that commit or built on it). It prints one JSON
   line. Its `outcome` and `mainCheck` are the check of main after that merge. Go on to the next PR only when
   `outcome` is `merged` and `mainCheck` is `green`, or `skipped:unchanged` with `reuseTreeCi`. Stop on anything else:
   `reverted` means main went red and the merge was undone. The script waits for CI, and that can outlast the Bash
@@ -219,7 +220,8 @@ merge itself is still never re-run: a lost merge output goes to the read-only `-
 `null` probe, or one that hits a usage limit, pauses the wave, as for any agent). Then the same model is asked once
 more (`critic:<id> r<n> again`). Only a second `null` moves that one call to the fallback model,
 `critic:<id> r<n> fallback`. `models.critic` does not change, and the next critic call starts on the configured model.
-A `null` on the fallback model pauses the wave, as before. A usage-limit error still swaps the critic for the rest of the
+A `null` on the fallback model pauses the wave, as before; since 2.5.7 that pause is not called a usage limit (see below). A
+usage-limit error still swaps the critic for the rest of the
 wave, with no probe, and `models.critic` records it (`swappedFrom`, `reason: "usage_limit"`). Before 2.5.6 one 529
 moved every later critic of the wave, and the integration review, to the fallback.
 
@@ -233,15 +235,58 @@ such as the fast lane or a CI-only FIX. A round that reused an earlier MERGE (`c
 |---|---|
 | `infra` | the loop knows it was the tooling or a service: a worker, merger or relay that returned nothing or printed no JSON line, the merge lock held |
 | `defect` | a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red again, a sync conflict after its fix round, an integration finding, a reality block |
-| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read, a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
+| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read (since 2.5.7 also a head not built on the reviewed commit), a critic MERGE without a reviewed head sha (2.5.7), a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
 
 An escalation that only follows another (`dependency <id> parked`, `main not verified after <id>`, `tail not run`,
 `unschedulable`) takes the worst cause of the tasks it names (`defect`, then `other`, then `infra`; `other` when they
-have none) and lists them in `causeFrom`. The result's `failCause` is the worst cause of a FAIL, and `null` for PASS or
-PAUSED. A FAIL stays a FAIL: chain-loop stops on any escalation as before, and only logs and returns the cause
+have none) and lists them in `causeFrom`. The result's `failCause` is the worst cause of a FAIL, and `null` for PASS,
+BLOCKED or PAUSED. A FAIL stays a FAIL: chain-loop stops on any escalation as before, and only logs and returns the cause
 (`stop (gate_fail)`, with `failCause` beside it). The scorecard prints the cause after the gate,
 `Gate: **FAIL** (cause: infra)`, and after each escalation, in brackets. `failCause: infra` is condition 1 of the
 recipe above, not a licence: merging on an earlier verdict stays a human decision.
+
+### Temp files and the reviewed head (2.5.7)
+
+From a project's wave 3 (loop 2.5.5, Dec 2026), where two workers running in parallel wrote their PR bodies to the same
+fixed file and one PR got the other's body (the critic caught it), and from the lows left by 2.5.6's review.
+
+**Temporary files.** The agents of a wave run in parallel and share `/tmp` and the launching session's scratchpad. Every
+role prompt (worker, fix, finish, reopen and resume rounds, critic, merger agent) and the three agent files now say:
+write a PR body (for `--body-file`), a saved diff or any other temporary file only at a path unique to the agent, made
+with `mktemp` or named with the task id, never at a fixed name such as `/tmp/body.md` or `body.md` in a scratchpad. In
+that wave one worker overwrote the shared file three seconds before the other ran `gh pr edit --body-file` on it.
+
+**The merge is made only on the head the critic reviewed, or on a commit built on it.** The merge relay passes the
+critic's `prHeadSha` to `merge-pr.js --reviewed-sha <sha>`. The script refuses (outcome `refused`, exit 2, nothing merged
+or pushed) unless that commit is the head to merge or an ancestor of it (`git merge-base --is-ancestor`), checked before
+the sync and again on the synced head, which is the one `--match-head-commit` pins. So the loop's own sync merge from main
+passes, and so do CI-only commits after a round that reused an earlier MERGE (that round passes the earlier MERGE's head).
+A head the critic did not review, a commit git cannot find, or a critic sha newer than the head is refused; the task
+escalates `merge failed` with the script's message (cause `other`). The v2 merger agent (`project.merger: "agent"`) is
+given the same rule: it runs the ancestry check after the CI check and merges with `--match-head-commit <head>`.
+- A critic MERGE whose `prHeadSha` is not a commit sha (missing, empty, or anything but 7 to 64 lowercase hex
+  characters) fails closed: no merge relay or merger agent runs, and the task escalates
+  `critic MERGE without a reviewed head sha: not merged` (cause `other`). The critic prompt and `critic.md` now ask for
+  the head, all 40 characters, read before the diff.
+- A fast-lane merge has no critic, so it passes no sha and nothing is checked, as before. So does a merge by hand
+  without the flag.
+- The check is an ancestry check, not a review of what came after: a commit pushed on top of the reviewed one passes too.
+  The loop expects only its own sync merges and CI-only commits there.
+
+**Smaller fixes.**
+- Without `mainCi` the merge script checks main inside the merge relay. Exit 4 after a merge (main could not be verified,
+  or is still red after its one revert) now leaves main unverified, as a deferred check that ends in an error does, so with
+  `settleMain` no further merge starts.
+- The held task's question says how the check on main ended: `ended without a verdict` (pending after its watch calls, a
+  blocked relay, no JSON line), or `ended with outcome "<outcome>" (<message>)`. Before 2.5.7 it always said "without a
+  verdict".
+- A revert PR from a fork whose branch is named `revert/pr-<n>` no longer stops the revert of PR `<n>`: the revert guard
+  asks gh for `isCrossRepository` and counts only this repository's PRs (one whose origin is not shown still counts).
+- A pause after a probe that ran, with the critic returning nothing on every try, reads `wave paused: the critic returned
+  nothing on every try, after a probe that ran`, and its question points at an overload or outage rather than a limit
+  reset. A null probe, or a usage-limit error first, still reads `wave paused: usage limit, resets <time>`.
+- `unschedulable` (only tasks whose dependencies form a cycle in the args) inherits its cause like the other escalations
+  that follow others; in a cycle that is `other`.
 
 ### Wave-loop wiring (2.5.0)
 
@@ -259,8 +304,9 @@ merged. The relay is called without the usage-limit probe, so a null answer park
 deferred check on the default branch (`merge-pr.js --verify-main`) is still running. Workers and critics keep running; only the
 merge waits. A red check is reverted by the script before the next merge starts. A deferred check that ends without a verdict
 (still pending after its watch calls, a blocked relay, no JSON) ends the wait and starts no further merge: each task waiting to
-merge is parked with `main not verified after <task>`. `settleMain: false` restores 2.4: the next PR merges while main's run is
-still going.
+merge is parked with `main not verified after <task>`. So does a check that ends in an error (2.5.6), and without `mainCi` an
+exit 4 after the merge from the check the merge script runs itself (2.5.7). `settleMain: false` restores 2.4: the next PR
+merges while main's run is still going.
 
 **Merge lock.** `merge-pr.js` takes a lock (a directory under the git common dir) before it reads the PR and holds it through the
 merge, the check on main when it is not deferred, and a revert, so two sessions on one repository cannot merge at once. It

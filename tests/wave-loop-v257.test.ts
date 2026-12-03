@@ -200,6 +200,14 @@ describe('2.5.7 (2) the merge carries the head the critic reviewed', () => {
     expect(out.failCause).toBe('other');
   });
 
+  it('the critic is asked for the head it reviews, all 40 characters, read before the diff (prompt and critic.md)', async () => {
+    const { prompts } = await runWave(chainFor('9.1', 7));
+    const p = prompts['critic:9.1 r1'][0];
+    expect(p).toContain('Before you read the diff, read the PR\'s head (gh pr view 7 --json headRefOid -q .headRefOid) and return it, all 40 characters, as prHeadSha');
+    const file = readFileSync(join(root, 'claude', 'agents', 'critic.md'), 'utf8');
+    expect(file).toMatch(/Before you read the diff, read the PR's head .* as `prHeadSha`/);
+  });
+
   it('the v2 merger agent is given the same rule: the head is the reviewed commit or built on it, and the merge is pinned to it', async () => {
     const { prompts, out } = await runWave({ ...chainFor('9.1', 7), 'merger:9.1': mergedAgent }, { project: AGENT });
     const p = prompts['merger:9.1'][0];
