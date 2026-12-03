@@ -76,7 +76,7 @@ async function runWave(answers: Record<string, Answer>, extra: { project?: Resul
 
 const base = { branch: 'feat/2.1', worktree: '/tmp/sim-wt/2.1', filesChanged: ['a'], checkCommand: 'c', decisions: [], questions: [] };
 const opened = { ...base, status: 'opened', checkExitCode: 0, prNumber: 7, prUrl: 'u' };
-const merge = { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' };
+const merge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
 const fix = { ...merge, verdict: 'FIX', fixItems: [{ n: 1, what: 'x', provedBy: 'y', cause: 'defect' }] };
 const merged = { outcome: 'merged', details: 'ok', mergeSha: 'm', mainSha: 'm', checkOnMainExitCode: 0 };
 const green = { 'worker:2.1': opened, 'critic:2.1 r1': merge, 'merger:2.1': merged };
@@ -301,7 +301,8 @@ describe('wave-loop models', () => {
     const { out, calls, escalations } = await runWave({ 'worker:2.1': opened, 'critic:2.1 r1': null, 'probe:critic:2.1 r1': probeOk });
     expect(calls.filter((c) => c.startsWith('critic'))).toEqual(['critic:2.1 r1', 'critic:2.1 r1 again', 'critic:2.1 r1 fallback']);
     expect(out.gate).toBe('PAUSED');
-    expect(escalations).toEqual(['wave paused: usage limit, resets unknown']);
+    // 2.5.7: the probe ran, so the pause is not called a usage limit.
+    expect(escalations).toEqual(['wave paused: the critic returned nothing on every try, after a probe that ran']);
   });
 
   it('does not retry a critic error that is not a usage limit, and a second limit escalates', async () => {

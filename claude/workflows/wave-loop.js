@@ -1011,7 +1011,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.6'
+const LOOP_VERSION = '2.5.7'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1134,10 +1134,17 @@ if (args.gates !== undefined) {
   }
 }
 
+// v2.5.7: in a project's wave 3 (loop 2.5.5, Dec 2026) two workers running in parallel wrote their PR body to the same fixed
+// file in the launching session's scratchpad (Workflow agents share it, and /tmp). One overwrote it three seconds before the
+// other ran gh pr edit --body-file on it, and that PR got the other PR's body; the critic caught it. Every role prompt below
+// (worker, fix, finish, critic, merger agent) carries this rule through COMMON_RULES.
+const TEMP_FILE_RULE = `Temporary files: write a PR body (for --body-file), a saved diff or any other temporary file only at a path unique to you, made with mktemp (f=$(mktemp)) or named with your task id; never at a fixed name such as /tmp/body.md or body.md in a scratchpad. The agents of a wave run in parallel and share /tmp and the session's scratchpad, so another agent can overwrite a fixed name between your write and your read: in one wave a PR got another PR's body that way.`
+
 const COMMON_RULES = `
 Repository: ${REPO} (GitHub ${P.github}, default branch main, gh is authenticated). The main checkout stays on main; do not run git checkout in ${REPO}.
 Read first: ${READ_FIRST}; then the wave ${WAVE} section of ${SPEC} and anything your task names.
 Hard rules: never commit to main. Never run git push --force or --force-with-lease (denied). Never push to main directly (denied). Do not start background processes. No secrets, no real people, no street addresses in the repo.${FORBIDDEN}${EXTRA_RULES}
+${TEMP_FILE_RULE}
 ${SIDE_FILES}
 Commit messages end with exactly this line, even if a session reminder names a different model: ${TRAILER}
 The commit-on-main hook blocks any git commit or git push command whose text names the default branch. When you commit a sync merge of the default branch into your branch, use the message "Sync branch with upstream before merge" and never write the default branch's name in a git commit or git push command.
@@ -1428,13 +1435,16 @@ Review PR #${w.prNumber} (${w.prUrl || ''}, branch ${w.branch}) for task ${t.id}
 Task text: ${t.text}
 Owned paths for this task: ${t.owns}. Task notes given to the worker: ${t.notes || 'none'}${sessionAnswers(t)}
 Work from ${REPO} on main without checking anything out: gh pr diff ${w.prNumber}, gh pr view ${w.prNumber}, gh pr view ${w.prNumber} --json commits,files, and PR comments if round > 1. Read the spec sections the task names and compare the diff against them line by line. Do not run ${CHECK} locally and do not edit any file or branch.
+Before you read the diff, read the PR's head (gh pr view ${w.prNumber} --json headRefOid -q .headRefOid) and return it, all 40 characters, as prHeadSha: the merge is made only on that commit or a commit built on it, and not at all without it.
 ${testEdits === undefined || testEdits === null ? '' : testEditsText(testEdits) + '\n'}Apply the checklist in order and record pass/fail with evidence for each item; record "n/a" with pass when an item does not apply to this task:
 ${criticChecklist()}
 Verdict: MERGE if every applicable item passes. FIX lists numbered items each with the check that proves it and a cause (defect, spec_miss or loop); be complete in one pass, the worker gets at most ${FIX_ROUNDS} rounds. STOP only if the spec itself is wrong or contradictory; name the section.
 Findings: record every problem you see in findings, whatever the verdict, each with a severity, what is wrong, and where (file:line). high: it would break, leak or corrupt something in use; every high finding is also a FIX item, so a high finding means the verdict is not MERGE. medium: a real problem a later task can fix. low: a nit. Medium and low findings go in findings only and do not change the verdict. An empty list means you saw no problem. notes is a short summary for the record; never put a problem only in notes, because nothing reads notes for problems. Do not watch or wait for CI and do not look at its status: the workflow waits for CI itself and combines the result with your verdict.`
 }
 
-function mergerPrompt(t, w, critic) {
+// reviewed: the commit the critic reviewed (2.5.7), or null for a fast-lane merge (no critic). The merge is made only on that
+// commit or a commit built on it, and pinned to the head it checked; the same rule merge-pr.js --reviewed-sha enforces.
+function mergerPrompt(t, w, reviewed) {
   const restore = CHECK_MUTATES.length ? ` If check rewrote ${CHECK_MUTATES.join(' or ')} on main, run git checkout -- ${CHECK_MUTATES.join(' ')}.` : ''
   const conflicts = SYNC_CONFLICTS.replace('set status blocked', 'return outcome "failed" with the file list')
   const syncBranch = `cd into the worktree, git pull --ff-only, then git merge main (no rebase; force pushes are denied). ${conflicts} Commit the merge with the message "Sync branch with upstream before merge" plus the trailer line (do not name the default branch in the commit command; the hook blocks it), push with a plain git push, then wait for CI: gh pr checks ${w.prNumber} --watch --fail-fast (up to 15 minutes).`
@@ -1448,11 +1458,11 @@ function mergerPrompt(t, w, critic) {
     ? `5. cd ${REPO} && git pull --ff-only; record the merge sha (git rev-parse HEAD). Do not run ${CHECK} locally. Wait for the "${MAIN_CI}" workflow run on main for that sha: gh run list --branch main --workflow ${MAIN_CI} --commit <mergeSha> --json databaseId,status,conclusion (retry every 20 s until the run appears, up to 3 minutes), then gh run watch <databaseId> --exit-status (up to 15 minutes). checkOnMainExitCode is 0 when the conclusion is success, else 1 with the last 40 lines of gh run view <databaseId> --log-failed as checkOnMainTail.`
     : `5. cd ${REPO} && git pull --ff-only; record the merge sha (git rev-parse HEAD). Run ${INSTALL_CMD} && ${CHECK_CMD} once in ${REPO}; record the exit code and the last 40 lines.${restore}`
   return `You are the merger for the ${NAME} repository. ${COMMON_RULES}
-Merge PR #${w.prNumber} (${w.prUrl || ''}, branch ${w.branch}, worktree ${w.worktree || wtPath(t)}) for task ${t.id}: ${t.title}. The critic returned MERGE at PR head ${critic.prHeadSha || '(see gh)'}. You hold the merge lock: no other merge is running.
+Merge PR #${w.prNumber} (${w.prUrl || ''}, branch ${w.branch}, worktree ${w.worktree || wtPath(t)}) for task ${t.id}: ${t.title}. ${reviewed ? `The critic returned MERGE at PR head ${reviewed}: merge only that commit or a commit built on it (your sync merge from main, or commits that only fixed CI).` : 'No critic reviewed this PR (fast lane).'} You hold the merge lock: no other merge is running.
 Steps:
 ${syncSteps}
-3. Confirm CI is green: gh pr checks ${w.prNumber}. If not green, outcome "failed" with details; do not merge.
-4. gh pr merge ${w.prNumber} --merge --delete-branch. If GitHub refuses, outcome "failed" with the exact message. (Exit code 1 only because the local branch is checked out in a worktree is fine; confirm with gh pr view --json state.)
+3. Confirm CI is green: gh pr checks ${w.prNumber}. If not green, outcome "failed" with details; do not merge.${reviewed ? ` Then read the head to merge: gh pr view ${w.prNumber} --json headRefOid -q .headRefOid (call it <head>), and in ${REPO} run git fetch origin, then git merge-base --is-ancestor ${reviewed} <head>. Exit 0 means <head> is the reviewed commit or built on it. Any other exit: outcome "failed" with details "head <head> is not built on the reviewed commit ${reviewed}"; do not merge.` : ''}
+4. gh pr merge ${w.prNumber} --merge --delete-branch${reviewed ? ' --match-head-commit <head>' : ''}. If GitHub refuses, outcome "failed" with the exact message. (Exit code 1 only because the local branch is checked out in a worktree is fine; confirm with gh pr view --json state.)
 ${verifySteps}
 6. If the check on main is red: git worktree add ${WT}/revert-${t.id} -b revert/${t.id} main, git revert -m 1 <mergeSha> there, push, open a PR titled "Revert ${t.id}: ${t.title} (check red on main)" with the failing output in the body, merge it the same way, pull main, and return outcome "reverted" with revertPrUrl and the failure tail. Never push to main directly.
 7. Otherwise return outcome "merged" with mergeSha, mainSha and checkOnMainExitCode 0.
@@ -1466,18 +1476,22 @@ Finally remove the task worktree: cd ${REPO} && git worktree remove --force ${w.
 // probeAfterNull), sets pauseInfo: no new task chain starts, agents already running finish, and the end of the wave
 // turns the tasks that did not run into paused ones (pausePlan). The critic's own swap to CRITIC_FALLBACK on a usage-limit error
 // still comes first; a null from the critic runs the probe first, as for any agent (2.5.6, see callCritic).
-let pauseInfo = null // { resetText, failed: [task ids whose chain stopped on the limit] }
+// limit is false only while every pause came from the critic returning nothing on every try after a probe that ran (2.5.7):
+// that is not shown to be a usage limit, and the escalation says so.
+let pauseInfo = null // { resetText, failed: [task ids whose chain stopped on the limit], limit }
 function wavePausedError() {
   const e = new Error('wave paused: usage limit')
   e.wavePaused = true
   return e
 }
-function pauseWave(resetText, why) {
+// notLimit: the pause follows a probe that ran (the critic returned nothing on every try), so it is not shown to be a limit.
+function pauseWave(resetText, why, notLimit) {
   if (!pauseInfo) {
-    pauseInfo = { resetText: resetText || null, failed: [] }
-    log(`wave paused: usage limit (${why}); no new task starts, running tasks finish${resetText ? `; resets ${resetText}` : ''}`)
-  } else if (!pauseInfo.resetText && resetText) {
-    pauseInfo.resetText = resetText
+    pauseInfo = { resetText: resetText || null, failed: [], limit: !notLimit }
+    log(`wave paused: ${notLimit ? `${why}, after a probe that ran` : `usage limit (${why})`}; no new task starts, running tasks finish${resetText ? `; resets ${resetText}` : ''}`)
+  } else {
+    if (!pauseInfo.resetText && resetText) pauseInfo.resetText = resetText
+    if (!notLimit) pauseInfo.limit = true
   }
   return wavePausedError()
 }
@@ -1550,10 +1564,12 @@ function reviewedBy(r, m) {
   return { ...r, reviewedBy: { model: m.model, effort: m.effort } }
 }
 // One call on the fallback model. A null pauses the wave; a far-out limit pauses it; a short limit returns null.
+// where 'fallback' is the per-call fallback after two nulls and a probe that ran: its null pause is not called a usage
+// limit (2.5.7). where 'retry' follows a usage-limit error, so its null pause is one.
 async function criticOnFallback(prompt, opts, label, where) {
   try {
     const r = await agent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
-    if (r === null || r === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model')
+    if (r === null || r === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model', where === 'fallback')
     return reviewedBy(r, CRITIC_FALLBACK)
   } catch (e) {
     if (e && e.wavePaused) throw e
@@ -1595,7 +1611,7 @@ async function callCritic(prompt, opts) {
   if (again.limit) return onLimit()
   if (again.done) return null
   if (again.r !== null) return reviewedBy(again.r, used)
-  if (used.model === CRITIC_FALLBACK.model) throw pauseWave(null, 'the critic returned nothing twice on the fallback model')
+  if (used.model === CRITIC_FALLBACK.model) throw pauseWave(null, 'the critic returned nothing twice on the fallback model', true)
   log(`${opts.label}: the critic returned nothing twice on ${used.model}; this call alone runs on ${CRITIC_FALLBACK.model}/${CRITIC_FALLBACK.effort}`)
   return criticOnFallback(prompt, opts, `${opts.label} fallback`, 'fallback')
 }
@@ -1609,9 +1625,10 @@ async function callCritic(prompt, opts) {
 //   other  what the loop cannot attribute: a permission block, a worker's question, CI or main still pending at its
 //          timeout (a queue, or a test the PR made hang), a check that never reported, a merge refusal it cannot read, a
 //          preflight problem, a usage limit (a pause, or a short one on both critic models).
-// An escalation that only follows another (a dependency parked, main not verified after a task, the tail not run) is given
-// { from: [task ids] } and takes, when the wave ends, the worst cause of those tasks' escalations (defect, then other, then
-// infra; other when they have none). It keeps causeFrom. failCause on the result is the worst cause of a FAIL.
+// An escalation that only follows another (a dependency parked, main not verified after a task, the tail not run,
+// unschedulable) is given { from: [task ids] } and takes, when the wave ends, the worst cause of those tasks' escalations
+// (defect, then other, then infra; other when they have none). It keeps causeFrom. failCause on the result is the worst
+// cause of a FAIL.
 const escalations = []
 const CAUSE_RANK = { infra: 0, other: 1, defect: 2 }
 function escalate(id, what, question, cause) {
@@ -1625,7 +1642,8 @@ function worstCause(causes) {
   if (!causes.length) return 'other'
   return causes.reduce((w, c) => (CAUSE_RANK[c] > CAUSE_RANK[w] ? c : w), 'infra')
 }
-// Sets the cause of every escalation that follows others. A cycle (it cannot happen: tasks form a DAG) counts as other.
+// Sets the cause of every escalation that follows others. A cycle counts as other: only tasks whose dependencies form a
+// cycle in the args are `unschedulable` with each other (tests/wave-loop-v257.test.ts).
 function resolveCauses() {
   const ofTask = (id, seen) => {
     if (seen.has(id)) return 'other'
@@ -2157,17 +2175,22 @@ const MERGE_LOCK_RUNS = 3
 // The wave's merge gate, one state machine:
 //   open -> waiting (an earlier merge's deferred check on main is running: `watch`) -> open
 //   open -> blocked (a merge relay was refused: `blocked`), for the rest of the wave
-//   open -> unverified (a check on main ended without a verdict: `unverified`, with project.settleMain), for the rest of the wave
-// blocked and unverified never reopen. markUnverified runs before the watch is released, so the waiting merge sees it.
+//   open -> unverified (a check on main ended without a verdict or in an error: `unverified`, with project.settleMain), for
+//   the rest of the wave
+// blocked and unverified never reopen. markUnverified runs before the watch is released (or, for a check made inside the
+// merge relay, before the merge lock is), so the waiting merge sees it.
 const mergeGate = {
   blocked: null, // { command, note }
   watch: null, // { task, done }
   unverified: null, // task id
+  unverifiedWhy: '', // how that task's check on main ended, for the held task's question (2.5.7)
   block(command, note) {
     this.blocked = { command, note }
   },
-  markUnverified(taskId) {
-    if (SETTLE_MAIN) this.unverified = this.unverified || taskId
+  markUnverified(taskId, why) {
+    if (!SETTLE_MAIN || this.unverified) return
+    this.unverified = taskId
+    this.unverifiedWhy = why || 'ended without a verdict'
   },
   async settle() {
     while (this.watch) {
@@ -2188,6 +2211,17 @@ const mergeGate = {
   },
 }
 
+// The commit a critic answer says it reviewed, when it is a commit sha (SHA_RE, as ciOnlySince asks); null otherwise.
+function reviewedSha(critic) {
+  const s = critic && typeof critic.prHeadSha === 'string' ? critic.prHeadSha.trim() : ''
+  return SHA_RE.test(s) ? s : null
+}
+
+// How a check on main that left main unverified ended, from the merge script's line (2.5.7).
+function endedWith(line) {
+  return `ended with outcome "${line && line.outcome}" (${tailOf(line && line.message, 200) || 'no message'}), not merged or reverted`
+}
+
 // cause: the escalation's cause (see escalate); other when not given.
 function failedMerge(r, what, question, line, cause) {
   r.merge = { outcome: 'failed', details: line && line.message ? line.message : question, script: line || null }
@@ -2200,8 +2234,15 @@ async function mergeStep(t, w, rr, ph, reopen) {
   const r = results[t.id]
   const st = taskState(t)
   const label = `merger:${t.id}${reopen ? ' reopen' : ''}`
+  // v2.5.7: a merge on a critic MERGE carries the commit the critic reviewed (its prHeadSha; a CI-only round carries the
+  // earlier MERGE's), and merge-pr.js --reviewed-sha refuses a head that is not that commit or built on it. A critic answer
+  // with no commit sha fails closed: nothing is merged and the task escalates (cause other). The fast lane has no critic.
+  const reviewed = rr.critic ? reviewedSha(rr.critic) : null
+  if (rr.critic && !reviewed) {
+    return failedMerge(r, 'critic MERGE without a reviewed head sha: not merged', `The critic's MERGE gave no commit sha as prHeadSha (${JSON.stringify(rr.critic.prHeadSha === undefined ? null : rr.critic.prHeadSha)}), so the head it reviewed is not known and PR #${w.prNumber} was not merged. Relaunch the wave (it re-runs parked tasks), or check the PR's head against the review and merge it by hand with merge-pr.js --reviewed-sha <sha>.`)
+  }
   if (MERGER_AGENT) {
-    const m = await withMergeLock(() => ask(mergerPrompt(t, w, rr.critic || {}), { label, phase: ph.merge, schema: MERGER_SCHEMA, ...MODELS.merger }))
+    const m = await withMergeLock(() => ask(mergerPrompt(t, w, reviewed), { label, phase: ph.merge, schema: MERGER_SCHEMA, ...MODELS.merger }))
     if (!m) await probeAfterNull(label)
     r.merge = m
     if (!m) return { kind: 'failed', what: 'merger agent returned nothing', question: 'Check the PR state by hand and relaunch.', cause: 'infra' }
@@ -2214,7 +2255,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
   // the run is watched below by a --verify-main relay after the lock is released, so the next PR can sync (and its worker and
   // critic can run). With project.settleMain (default) the next merge still waits for that watch to return; settleMain false
   // lets it merge while main's run is going (2.4).
-  const command = `node ${SCRIPTS}/merge-pr.js ${w.prNumber} --repo ${REPO} --worktree ${w.worktree || wtPath(t)}${MAIN_CI ? ' --defer-main' : ''}`
+  const command = `node ${SCRIPTS}/merge-pr.js ${w.prNumber} --repo ${REPO} --worktree ${w.worktree || wtPath(t)}${MAIN_CI ? ' --defer-main' : ''}${reviewed ? ` --reviewed-sha ${reviewed}` : ''}`
   // The whole merge attempt is one section under the merge lock: the settle-main wait, the relay (run again while the script
   // reports `locked`), the state check after a lost output, and the registration of the deferred check, so the next merge
   // sees that check before it can start.
@@ -2226,7 +2267,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
       await mergeGate.settle()
       if (mergeGate.unverified) {
         if (pauseInfo) throw wavePausedError() // the watch died on the usage limit: this chain is paused with the wave
-        return { kind: 'unverified', after: mergeGate.unverified }
+        return { kind: 'unverified', after: mergeGate.unverified, why: mergeGate.unverifiedWhy }
       }
     }
     let x = null
@@ -2251,6 +2292,11 @@ async function mergeStep(t, w, rr, ph, reopen) {
       if (!rec) return { kind: 'lost', x }
       line = rec
     }
+    // 2.5.7: without --defer-main (no mainCi) the script checks main inside this relay. Exit 4 after a merge (main could not be
+    // verified, or is still red after its one revert) leaves main unverified, as a deferred check that ends in an error does.
+    // It is marked here, under the lock, so the next merge sees it.
+    const exitNow = Number.isInteger(line.exit) ? line.exit : x.exitCode
+    if (line.mainCheck !== 'deferred' && line.mergeSha && exitNow === 4) mergeGate.markUnverified(t.id, endedWith(line))
     if (SETTLE_MAIN && line.outcome === 'merged' && line.mainCheck === 'deferred') releaseMain = mergeGate.beginWatch(t.id)
     return { kind: 'ran', x, line }
   })
@@ -2258,7 +2304,7 @@ async function mergeStep(t, w, rr, ph, reopen) {
     return failedMerge(r, 'merge not run: a merge relay was blocked earlier in this wave', `Not run: ${command}. The earlier block was for ${mergeGate.blocked.command}${mergeGate.blocked.note ? ` (${mergeGate.blocked.note})` : ''}. Allow it, then relaunch the wave.`)
   }
   if (attempt.kind === 'unverified') {
-    return failedMerge(r, `main not verified after ${attempt.after}`, `The check on the default branch after ${attempt.after}'s merge ended without a verdict, so no further merge started (project.settleMain). Check the default branch by hand (revert once if it is red), then relaunch the wave; it re-runs parked tasks. PR #${w.prNumber} was not merged.`, null, { from: [attempt.after] })
+    return failedMerge(r, `main not verified after ${attempt.after}`, `The check on the default branch after ${attempt.after}'s merge ${attempt.why}, so no further merge started (project.settleMain). Check the default branch by hand (revert once if it is red), then relaunch the wave; it re-runs parked tasks. PR #${w.prNumber} was not merged.`, null, { from: [attempt.after] })
   }
   if (attempt.kind === 'relay') {
     return failedMerge(r, `merge relay blocked: ${command}`, `The permission system refused ${command}${attempt.x.note ? ` (${attempt.x.note})` : ''}. It was not retried and no other way was tried. Allow it or merge PR #${w.prNumber} by hand, then relaunch.`)
@@ -2293,14 +2339,15 @@ async function mergeStep(t, w, rr, ph, reopen) {
       v = await verifyDeferred(t, w, line, ph, label)
     } catch (e) {
       // The watch itself died (a usage limit pauses the wave): main is unverified, so no later merge may start.
-      mergeGate.markUnverified(t.id)
+      mergeGate.markUnverified(t.id, 'did not finish')
       if (releaseMain) releaseMain()
       throw e
     }
     // v2.5 (b): a check that ended without a verdict (pending after its watch calls, a blocked relay, no JSON) starts no
     // further merge. The flag is set before the waiting merge is released. Since 2.5.6 so does a check that ended in any
     // line but merged or reverted (an error, such as a revert the script refused, or locked): main may be red.
-    if (v.failed || !['merged', 'reverted'].includes(String(v.line && v.line.outcome))) mergeGate.markUnverified(t.id)
+    if (v.failed) mergeGate.markUnverified(t.id, 'ended without a verdict')
+    else if (!['merged', 'reverted'].includes(String(v.line && v.line.outcome))) mergeGate.markUnverified(t.id, endedWith(v.line))
     if (releaseMain) releaseMain()
     if (v.failed) return failedMerge(r, v.what, v.question, v.line || line, v.cause)
     line = v.line
@@ -2804,7 +2851,11 @@ function settlePause() {
     setTaskState(id, 'paused')
     results[id] = { task: id, title: titles[id], pr: (results[id] && results[id].pr) || null, rounds: [], merge: null, reopened: false, merged: false }
   }
-  escalate('wave', `wave paused: usage limit, resets ${pauseInfo.resetText || 'unknown'}`, `Wait for the limit to reset, then relaunch the wave with the paused tasks (${plan.paused.join(', ') || 'none'}), as for parked tasks. Tasks already merged are not re-run.`, 'other')
+  const relaunch = `relaunch the wave with the paused tasks (${plan.paused.join(', ') || 'none'}), as for parked tasks. Tasks already merged are not re-run.`
+  if (pauseInfo.limit) escalate('wave', `wave paused: usage limit, resets ${pauseInfo.resetText || 'unknown'}`, `Wait for the limit to reset, then ${relaunch}`, 'other')
+  // 2.5.7: the critic returned nothing on every try while a probe ran: not shown to be a usage limit (an overload or an
+  // outage of the critic's models looks the same).
+  else escalate('wave', 'wave paused: the critic returned nothing on every try, after a probe that ran', `The probe ran, so this is not shown to be a usage limit: an overload or an outage of the critic's models looks the same. Check the service status, then ${relaunch}`, 'other')
   return plan.paused
 }
 const pausedTasks = pauseInfo ? settlePause() : []

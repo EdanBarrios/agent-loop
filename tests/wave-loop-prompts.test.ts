@@ -43,7 +43,7 @@ const base = { branch: 'feat/9.1', worktree: '/tmp/sim-wt/9.1', filesChanged: ['
 const opened = { ...base, status: 'opened', checkExitCode: 0, prNumber: 7, prUrl: 'u' };
 const unfinished = { ...base, status: 'opened', checkExitCode: -1, prNumber: 7, prUrl: 'u' };
 const greenCi = { status: 'ran', exitCode: 0, stdout: `${JSON.stringify({ state: 'green', failing: [], logTail: '', polls: 1, elapsedMs: 1000 })}\n` };
-const merge = { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' };
+const merge = { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
 const fix = { ...merge, verdict: 'FIX', fixItems: [{ n: 1, what: 'x', provedBy: 'y', cause: 'defect' }] };
 const merged = { outcome: 'merged', details: 'ok', mergeSha: 'm', mainSha: 'm', checkOnMainExitCode: 0 };
 
@@ -260,16 +260,16 @@ describe('2.2 prompts without quickCheck equal v2', () => {
   it('the worker, finish, fix and reopen prompts equal the stored v2 snapshots', async () => {
     const { prompts, out } = await runCycle();
     expect(out.tasks['9.1'].reopened).toBe(true);
-    expect(prompts['worker:9.1']).toBe(V2_WORKER);
-    expect(prompts['worker:9.1 finish1']).toBe(V2_FINISH);
-    expect(prompts['worker:9.1 fix1']).toBe(V2_FIX);
-    expect(prompts['worker:9.1 reopen']).toBe(V2_REOPEN);
+    expect(prompts['worker:9.1']).toBe(with257(V2_WORKER));
+    expect(prompts['worker:9.1 finish1']).toBe(with257(V2_FINISH));
+    expect(prompts['worker:9.1 fix1']).toBe(with257(V2_FIX));
+    expect(prompts['worker:9.1 reopen']).toBe(with257(V2_REOPEN));
   });
 
   it('an empty quickCheck string is the same as none', async () => {
     const { prompts } = await runCycle({ quickCheck: '  ' });
-    expect(prompts['worker:9.1']).toBe(V2_WORKER);
-    expect(prompts['worker:9.1 reopen']).toBe(V2_REOPEN);
+    expect(prompts['worker:9.1']).toBe(with257(V2_WORKER));
+    expect(prompts['worker:9.1 reopen']).toBe(with257(V2_REOPEN));
   });
 
   it('no v2 prompt mentions quickCheck, localCheckMs or {files}', () => {
@@ -300,10 +300,10 @@ describe('2.2 prompts with quickCheck', () => {
 
   it('the four prompts equal the stored quickCheck snapshots', async () => {
     const { prompts } = await runCycle({ quickCheck: QUICK });
-    expect(prompts['worker:9.1']).toBe(QUICK_WORKER);
-    expect(prompts['worker:9.1 finish1']).toBe(QUICK_FINISH);
-    expect(prompts['worker:9.1 fix1']).toBe(QUICK_FIX);
-    expect(prompts['worker:9.1 reopen']).toBe(QUICK_REOPEN);
+    expect(prompts['worker:9.1']).toBe(with257(QUICK_WORKER));
+    expect(prompts['worker:9.1 finish1']).toBe(with257(QUICK_FINISH));
+    expect(prompts['worker:9.1 fix1']).toBe(with257(QUICK_FIX));
+    expect(prompts['worker:9.1 reopen']).toBe(with257(QUICK_REOPEN));
   });
 
   it('the build and finish prompts still install through the slot wrapper', async () => {
@@ -895,6 +895,15 @@ describe('2.2 (c) the critic checklist is checked for completeness', () => {
     expect(items.properties.evidence.description).toMatch(/quote from the diff, a file:line or a command output/);
   });
 });
+
+// 2.5.7: every role prompt gains the temp-file rule (tests/wave-loop-v257.test.ts), as one line after the hard rules. The
+// stored snapshots are compared with that line put in; nothing else in them changed.
+const TEMP_RULE = "Temporary files: write a PR body (for --body-file), a saved diff or any other temporary file only at a path unique to you, made with mktemp (f=$(mktemp)) or named with your task id; never at a fixed name such as /tmp/body.md or body.md in a scratchpad. The agents of a wave run in parallel and share /tmp and the session's scratchpad, so another agent can overwrite a fixed name between your write and your read: in one wave a PR got another PR's body that way.";
+const HARD_RULES_END = 'No secrets, no real people, no street addresses in the repo.\n';
+function with257(snapshot: string): string {
+  expect(snapshot.split(HARD_RULES_END)).toHaveLength(2);
+  return snapshot.replace(HARD_RULES_END, `${HARD_RULES_END}${TEMP_RULE}\n`);
+}
 
 // Regenerated for the loop perf fixes (3 Nov 2026): the ownership sentence follows the project's rule on edits outside
 // owned files, and the quick check runs through the slot wrapper. Everything else is unchanged.

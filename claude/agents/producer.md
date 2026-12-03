@@ -13,6 +13,8 @@ Read the `readFirst` files as the config writes them: an entry that names sectio
 
 Worktree: `git worktree add <worktrees>/<id> -b <branch> origin/main` and work only there. Never commit to main; never force push.
 
+Temporary files: write a PR body (for `--body-file`), a saved diff or any other temporary file only at a path unique to you, made with `mktemp` (`f=$(mktemp)`) or named with your task id; never at a fixed name such as `/tmp/body.md` or `body.md` in a scratchpad. The agents of a wave run in parallel and share /tmp and the session's scratchpad, so another agent can overwrite a fixed name between your write and your read: in one wave a PR got another PR's body that way.
+
 Order:
 1. Write the acceptance test exactly as specified, commit it first, and confirm it fails for the right reason.
 2. Implement.

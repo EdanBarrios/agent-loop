@@ -21,7 +21,7 @@ const merged = (sha: string) =>
   ran({ outcome: 'merged', exit: 0, mergeSha: sha, mainSha: sha, ciState: 'green', failing: [], conflictFiles: [], revertPrUrl: null, message: 'merged', logTail: '', ciWaitMs: 1, mergeMs: 1, mainCheckMs: 1, revertMs: 0, elapsedMs: 3 });
 const opened = (id: string, pr: number) => ({ status: 'opened', branch: `feat/${id}`, worktree: `/tmp/sim-wt/${id}`, filesChanged: ['a'], checkCommand: 'c', checkExitCode: 0, decisions: [], questions: [], prNumber: pr, prUrl: `u${pr}` });
 const finding = (severity: string, what: string, where: string) => ({ severity, what, where });
-const critic = (verdict: string, findings: Json[], over: Json = {}) => ({ verdict, prHeadSha: 'abc', checklist: [], fixItems: [], findings, notes: 'summary', ...over });
+const critic = (verdict: string, findings: Json[], over: Json = {}) => ({ verdict, prHeadSha: 'abc1234', checklist: [], fixItems: [], findings, notes: 'summary', ...over });
 
 async function runWave(answers: Record<string, unknown>, project: Json = {}, tasks = [{ id: '9.1', title: 'T', branch: 'feat/9.1', deps: [], text: 'x', owns: 'y', notes: '' }]) {
   const calls: string[] = [];
@@ -114,7 +114,7 @@ describe('critic findings', () => {
   });
 
   it('a critic result with no findings field (an older agent) still works, and malformed findings are dropped', async () => {
-    const { out } = await runWave({ ...happy, 'critic:9.1 r1': { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' } });
+    const { out } = await runWave({ ...happy, 'critic:9.1 r1': { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' } });
     expect(out.gate).toBe('PASS');
     expect(out.tasks['9.1'].rounds[0].findings).toEqual([]);
     expect(out.findings).toEqual([]);

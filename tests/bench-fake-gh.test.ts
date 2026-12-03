@@ -379,19 +379,20 @@ describe('pr list, pr edit, pr ready', () => {
   });
 
   // 2.5.6: merge-pr.js asks for an earlier revert PR before it reverts. The fake must answer that exact command, or every
-  // bench revert stops as "cannot be read".
+  // bench revert stops as "cannot be read". 2.5.7 adds isCrossRepository (a fork's PR does not count): the bench has no
+  // forks, so it is always false.
   it('answers the revert guard\'s exact command: none, then the revert PR by its head, open and after its merge', () => {
     const f = setup();
     const args = revertListCommand(1).split(' ').slice(1);
-    expect(revertListCommand(1)).toBe('gh pr list --head revert/pr-1 --state all --json number,state');
+    expect(revertListCommand(1)).toBe('gh pr list --head revert/pr-1 --state all --json number,state,isCrossRepository');
     branch(f, 'task/a', { 'a.txt': 'a\n' });
     create(f, 'task/a');
     expect(json(gh(f, args))).toEqual([]);
     branch(f, 'revert/pr-1', { 'r.txt': 'r\n' });
     create(f, 'revert/pr-1');
-    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'OPEN' }]);
+    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'OPEN', isCrossRepository: false }]);
     expect(gh(f, ['pr', 'merge', '2', '--merge', '--delete-branch']).code).toBe(0);
-    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'MERGED' }]);
+    expect(json(gh(f, args))).toEqual([{ number: 2, state: 'MERGED', isCrossRepository: false }]);
   });
 
   it('prints pr list as gh prints it off a terminal: number, title, branch, state', () => {

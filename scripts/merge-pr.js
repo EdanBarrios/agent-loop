@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: node scripts/merge-pr.js <pr> --repo <path> [--worktree <path>] [--dry-run] [--defer-main]
+// Usage: node scripts/merge-pr.js <pr> --repo <path> [--worktree <path>] [--dry-run] [--defer-main] [--reviewed-sha <sha>]
 //        node scripts/merge-pr.js <pr> --repo <path> --verify-main <mergeSha> [--timeout-min <m>]
 //        node scripts/merge-pr.js <pr> --repo <path> --state
 // --state (loop 2.3.1) only reads the PR: { outcome: 'state', exit: 0, state: 'OPEN'|'MERGED'|'CLOSED', mergeSha } (outcome
@@ -18,7 +18,12 @@
 // caller releases its merge lock and runs --verify-main <mergeSha>, which waits for that run and reverts once on red.
 // --verify-main stops after --timeout-min minutes (default 9) with outcome 'pending', exit 5, so it can be called again.
 // It is safe to run again after a run whose output was lost (2.5.6): it only reads unless main is red, and it opens no revert
-// PR when one for this PR exists already (any state), or when that cannot be read (outcome 'error', exit 4).
+// PR when one for this PR exists already (any state; a fork's PR with that branch name does not count, 2.5.7), or when that
+// cannot be read (outcome 'error', exit 4).
+// --reviewed-sha <sha> (2.5.7; wave-loop passes the commit the critic reviewed): the merge is refused (outcome 'refused',
+// exit 2, nothing merged or pushed) unless that commit is the head to merge or an ancestor of it, so the loop's own sync
+// merge from main and CI-only commits still pass. Checked before the sync and again on the synced head. Without it nothing
+// is checked (a merge by hand). Only with a merge: not with --verify-main or --state.
 // The project config is read from <repo>/.claude/loop.local.json (syncPolicy, mainCi, install, check, checkMutates,
 // worktrees, maxBuilders, trailer, mergeLockStaleMin, mergeLockWaitMin, reuseTreeCi).
 // The merge lock (v2.5) is taken here, not by the caller: a directory <git common dir>/agent-loop-merge.lock holding
@@ -40,7 +45,7 @@ import { dirname, resolve } from 'node:path';
 import { LOCK_NAME, machineLoad, makeLock, mergePr } from '../claude/lib/merge.js';
 import { checkPermission, MANAGED_SETTINGS_PATHS } from '../claude/lib/permission.js';
 
-const USAGE = 'usage: node scripts/merge-pr.js <pr> --repo <path> [--worktree <path>] [--dry-run] [--defer-main] | <pr> --repo <path> --verify-main <sha> [--timeout-min <m>] | <pr> --repo <path> --state';
+const USAGE = 'usage: node scripts/merge-pr.js <pr> --repo <path> [--worktree <path>] [--dry-run] [--defer-main] [--reviewed-sha <sha>] | <pr> --repo <path> --verify-main <sha> [--timeout-min <m>] | <pr> --repo <path> --state';
 const args = process.argv.slice(2);
 let pr = null;
 let repo = null;
@@ -48,6 +53,7 @@ let worktree = null;
 let dryRun = false;
 let deferMain = false;
 let verifyMain = null;
+let reviewedSha = null;
 let timeoutMin = 9;
 let stateOnly = false;
 let usageProblem = false;
@@ -58,6 +64,7 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === '--state') stateOnly = true;
   else if (args[i] === '--defer-main') deferMain = true;
   else if (args[i] === '--verify-main' && args[i + 1] !== undefined) verifyMain = args[++i];
+  else if (args[i] === '--reviewed-sha' && args[i + 1] !== undefined) reviewedSha = args[++i];
   else if (args[i] === '--timeout-min' && args[i + 1] !== undefined) timeoutMin = Number(args[++i]);
   else if (!args[i].startsWith('--') && pr === null) pr = args[i];
   else usageProblem = true;
@@ -65,6 +72,7 @@ for (let i = 0; i < args.length; i++) {
 if (verifyMain !== null && (dryRun || deferMain || !/^[0-9a-f]{7,64}$/.test(verifyMain))) usageProblem = true;
 if (!(timeoutMin > 0)) usageProblem = true;
 if (stateOnly && (dryRun || deferMain || verifyMain !== null || worktree !== null)) usageProblem = true;
+if (reviewedSha !== null && (!/^[0-9a-f]{7,64}$/.test(reviewedSha) || verifyMain !== null || stateOnly)) usageProblem = true;
 if (usageProblem || pr === null || !/^\d+$/.test(pr) || repo === null) {
   fail(USAGE);
 }
@@ -144,6 +152,7 @@ const result = await mergePr(
     dryRun,
     deferMain,
     verifyMain: verifyMain || undefined,
+    reviewedSha: reviewedSha ?? undefined,
     mainWaitMs: Math.round(timeoutMin * 60 * 1000),
     tempDir: tmpdir(),
     project,
@@ -186,14 +195,16 @@ function loopVersion() {
 // The command forms the workflow runs (wave-loop's merge, --verify-main and --state relays), typed the way the relay types
 // them: `<scripts dir>` is the directory of process.argv[1] as given (a link's path, never its target) and `<repo>` is the
 // --repo value as given. `<n>` stands for any number, so each form is checked with two. Placeholders stand for the
-// worktree path and the merge sha.
+// worktree path, the reviewed sha and the merge sha. A merge on a critic MERGE carries --reviewed-sha (2.5.7); a fast-lane
+// merge does not, so both forms are checked.
 function commandForms() {
   const script = `${dirname(process.argv[1])}/merge-pr.js`;
   const wt = worktree ?? `${project.worktrees || `${repoAsGiven}-worktrees`}/task`;
   const forms = [];
   for (const n of ['1', '23']) {
     const head = `node ${script} ${n} --repo ${repoAsGiven}`;
-    forms.push(`${head} --worktree ${wt}${project.mainCi ? ' --defer-main' : ''}`, `${head} --verify-main ${'0'.repeat(40)} --timeout-min 9`, `${head} --state`);
+    const merge = `${head} --worktree ${wt}${project.mainCi ? ' --defer-main' : ''}`;
+    forms.push(merge, `${merge} --reviewed-sha ${'0'.repeat(40)}`, `${head} --verify-main ${'0'.repeat(40)} --timeout-min 9`, `${head} --state`);
   }
   return forms;
 }

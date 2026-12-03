@@ -52,7 +52,7 @@ function agentAnswer(label: string, gaps: Any[]): Any | null {
   const id = /^\w+:(\d+\.\d+)/.exec(label)?.[1] ?? '';
   const base = { branch: `feat/${id}`, worktree: `/tmp/sim-wt/${id}`, filesChanged: ['a'], checkCommand: 'c', decisions: [], questions: [] };
   if (label.startsWith('worker:')) return { ...base, status: 'opened', checkExitCode: 0, prNumber: 7, prUrl: 'u' };
-  if (label.startsWith('critic:')) return { verdict: 'MERGE', prHeadSha: 'abc', checklist: [], fixItems: [], notes: '' };
+  if (label.startsWith('critic:')) return { verdict: 'MERGE', prHeadSha: 'abc1234', checklist: [], fixItems: [], notes: '' };
   if (label.startsWith('merger:')) return { outcome: 'merged', details: 'ok', mergeSha: 'm', mainSha: 'm', checkOnMainExitCode: 0 };
   if (label === 'reality:check') return { stdout: JSON.stringify({ gaps }), code: 0 };
   return null;

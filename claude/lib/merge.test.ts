@@ -4,7 +4,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain JavaScript module with JSDoc
-import { machineLoad, makeLock, mergePr, scanWorkflow } from './merge.js';
+import { machineLoad, makeLock, mergePr, revertListCommand, scanWorkflow } from './merge.js';
 
 const root = join(import.meta.dirname, '..', '..');
 const fixture = (name: string) => readFileSync(join(root, 'tests', 'fixtures', name), 'utf8').trim();
@@ -90,7 +90,7 @@ function baseRules(): Rule[] {
     { when: (c, cwd) => cwd === WT && /^git merge --no-edit /.test(c), reply: {} },
     { when: (c, cwd) => cwd === WT && /^git push origin /.test(c), reply: {} },
     // the revert path; no revert PR from an earlier run (2.5.6)
-    { when: /^gh pr list --head revert\/pr-7 --state all --json number,state$/, reply: out('[]') },
+    { when: (c) => c === revertListCommand(7), reply: out('[]') },
     { when: /^git worktree add .*revert\/pr-7 origin\/main$/, reply: {} },
     { when: (c, cwd) => cwd === REVERT_WT && /^git revert -m 1 --no-commit /.test(c), reply: {} },
     { when: (c, cwd) => cwd === REVERT_WT && /^git commit /.test(c), reply: {} },
@@ -107,7 +107,7 @@ function baseRules(): Rule[] {
 
 const PROJECT = { syncPolicy: 'always', mainCi: 'check', install: 'npm ci', check: 'npm run check', checkMutates: [] as string[], worktrees: '/work/wt', maxBuilders: 2 };
 
-type Go = { project?: Record<string, unknown>; worktree?: string | null; dryRun?: boolean; deferMain?: boolean; verifyMain?: string; mainWaitMs?: number };
+type Go = { project?: Record<string, unknown>; worktree?: string | null; dryRun?: boolean; deferMain?: boolean; verifyMain?: string; mainWaitMs?: number; reviewedSha?: string };
 
 const everyCall: string[] = [];
 
@@ -115,7 +115,7 @@ async function go(rules: Rule[] = [], o: Go = {}) {
   const f = fakeRunner([...rules, ...baseRules()]);
   const sleeps: number[] = [];
   const result = await mergePr(
-    { pr: 7, repo: REPO, worktree: o.worktree === null ? undefined : (o.worktree ?? WT), dryRun: o.dryRun ?? false, deferMain: o.deferMain, verifyMain: o.verifyMain, mainWaitMs: o.mainWaitMs, tempDir: '/tmp', project: { ...PROJECT, ...o.project } },
+    { pr: 7, repo: REPO, worktree: o.worktree === null ? undefined : (o.worktree ?? WT), dryRun: o.dryRun ?? false, deferMain: o.deferMain, verifyMain: o.verifyMain, mainWaitMs: o.mainWaitMs, reviewedSha: o.reviewedSha, tempDir: '/tmp', project: { ...PROJECT, ...o.project } },
     { run: f.run, sleep: async (ms: number) => void sleeps.push(ms) },
   );
   const cmds = f.calls.map((c) => c.cmd);
@@ -332,6 +332,100 @@ describe('mergePr: the merge call', () => {
     expect(result).toMatchObject({ outcome: 'merged', exit: 0, mergeSha: MERGE_SHA });
     expect(count(cmds, /^gh pr merge/)).toBe(1);
     expect(cmds).toContain('gh pr view 7 --json state,mergeCommit');
+  });
+});
+
+// 2.5.7: the merge is made only on the head the critic reviewed (reviewedSha, merge-pr.js --reviewed-sha), or on a commit
+// built on it: the loop's own sync merge from main, or CI-only commits after a skipped critic round. A tiny commit graph
+// stands in for git: SYNC_SHA has HEAD as a parent, HEAD has OLDER, and OTHER is not in the PR's history.
+const OLDER = 'b2'.repeat(20);
+const OTHER = '9a'.repeat(20);
+const PARENTS: Record<string, string[]> = { [SYNC_SHA]: [HEAD], [HEAD]: [OLDER], [OLDER]: [] };
+function isAncestor(a: string, b: string): boolean {
+  const seen = new Set<string>();
+  const todo = [b];
+  while (todo.length) {
+    const c = todo.pop()!;
+    if (c === a) return true;
+    if (seen.has(c)) continue;
+    seen.add(c);
+    todo.push(...(PARENTS[c] ?? []));
+  }
+  return false;
+}
+const ANCESTOR_CMD = /^git merge-base --is-ancestor ([0-9a-f]{40}) ([0-9a-f]{40})$/;
+const graph: Rule[] = [
+  { when: (c) => ANCESTOR_CMD.test(c) && isAncestor(...(ANCESTOR_CMD.exec(c)!.slice(1) as [string, string])), reply: { code: 0 } },
+  { when: ANCESTOR_CMD, reply: { code: 1 } },
+];
+const checked = (cmds: string[]) => cmds.filter((c) => ANCESTOR_CMD.test(c));
+
+describe('mergePr: the head the critic reviewed (2.5.7)', () => {
+  const movedMain: Rule[] = [
+    { when: /^git merge-base --is-ancestor origin\/main /, reply: { code: 1 } },
+    { when: /^gh pr view 7 --json .*headRefOid/, reply: [prView(PR_CLEAN), prView({ ...PR_CLEAN, headRefOid: SYNC_SHA })] },
+  ];
+
+  it('the reviewed commit is the head: merged, after one ancestry check on that head', async () => {
+    const { result, cmds } = await go(graph, { reviewedSha: HEAD });
+    expect(result).toMatchObject({ outcome: 'merged', exit: 0, mergeSha: MERGE_SHA });
+    expect(checked(cmds)).toEqual([`git merge-base --is-ancestor ${HEAD} ${HEAD}`]);
+    expect(index(cmds, ANCESTOR_CMD)).toBeLessThan(index(cmds, /^gh pr merge 7 /));
+    expect(cmds).toContain(MERGE_CMD);
+  });
+
+  it('the reviewed commit is an ancestor of the head (a CI-only commit on top): merged', async () => {
+    const { result, cmds } = await go(graph, { reviewedSha: OLDER });
+    expect(result).toMatchObject({ outcome: 'merged', exit: 0 });
+    expect(checked(cmds)).toEqual([`git merge-base --is-ancestor ${OLDER} ${HEAD}`]);
+    expect(cmds).toContain(MERGE_CMD);
+  });
+
+  it('the loop\'s own sync merge on top: checked before the sync and again on the synced head, which is merged', async () => {
+    const { result, cmds } = await go([...movedMain, ...graph], { reviewedSha: HEAD });
+    expect(result).toMatchObject({ outcome: 'merged', exit: 0 });
+    expect(checked(cmds)).toEqual([`git merge-base --is-ancestor ${HEAD} ${HEAD}`, `git merge-base --is-ancestor ${HEAD} ${SYNC_SHA}`]);
+    expect(index(cmds, ANCESTOR_CMD)).toBeLessThan(index(cmds, /^git push/));
+    expect(cmds).toContain(`gh pr merge 7 --merge --delete-branch --match-head-commit ${SYNC_SHA}`);
+  });
+
+  it('a head not built on the reviewed commit is refused: exit 2, nothing merged, nothing pushed, both shas named', async () => {
+    for (const rules of [graph, [...movedMain, ...graph]]) {
+      const { result, cmds } = await go(rules, { reviewedSha: OTHER });
+      expect(result).toMatchObject({ outcome: 'refused', exit: 2, mergeSha: null, mainCheck: null });
+      expect(result.message).toContain(OTHER);
+      expect(result.message).toContain(HEAD);
+      expect(result.message).toMatch(/nothing was merged/);
+      expect(count(cmds, /^gh pr (merge|checks)|^git push|^git merge --no-edit/)).toBe(0);
+    }
+  });
+
+  it('a reviewed commit git cannot find (exit 128) is not proof either: refused, nothing merged', async () => {
+    const unknown: Rule = { when: ANCESTOR_CMD, reply: { code: 128, stderr: `fatal: Not a valid commit name ${OTHER}\n` } };
+    const { result, cmds } = await go([unknown], { reviewedSha: OTHER });
+    expect(result).toMatchObject({ outcome: 'refused', exit: 2, mergeSha: null });
+    expect(result.message).toContain('Not a valid commit name');
+    expect(count(cmds, /^gh pr merge/)).toBe(0);
+  });
+
+  it('syncPolicy conflict fetches before the check, so the head is known to git', async () => {
+    const { result, cmds } = await go(graph, { reviewedSha: HEAD, project: { syncPolicy: 'conflict' } });
+    expect(result).toMatchObject({ outcome: 'merged', exit: 0 });
+    expect(index(cmds, /^git fetch origin$/)).toBeGreaterThanOrEqual(0);
+    expect(index(cmds, /^git fetch origin$/)).toBeLessThan(index(cmds, ANCESTOR_CMD));
+  });
+
+  it.each([['empty', ''], ['not a sha', 'HEAD'], ['too short', 'abc']])('a reviewed sha that is not a commit sha (%s) is an error before anything runs', async (_name, sha) => {
+    const { result, cmds } = await go(graph, { reviewedSha: sha });
+    expect(result).toMatchObject({ outcome: 'error', exit: 4, mergeSha: null });
+    expect(result.message).toMatch(/reviewed/);
+    expect(cmds).toEqual([]);
+  });
+
+  it('without a reviewed sha (a merge by hand, or the fast lane) nothing is checked, as before', async () => {
+    const { result, cmds } = await go(graph);
+    expect(result).toMatchObject({ outcome: 'merged', exit: 0 });
+    expect(checked(cmds)).toEqual([]);
   });
 });
 
@@ -670,7 +764,7 @@ describe('mergePr: deferMain and verifyMain', () => {
 
   // 2.5.6: wave-loop runs --verify-main once more when its relay printed no JSON line. A run whose output was lost may
   // have reverted already: a revert PR for the PR (any state) stops a second one, and so does a list that cannot be read.
-  const priorRevert = (reply: { code?: number; stdout?: string; stderr?: string }): Rule => ({ when: /^gh pr list --head revert\/pr-7 --state all --json number,state$/, reply });
+  const priorRevert = (reply: { code?: number; stdout?: string; stderr?: string }): Rule => ({ when: (c) => c === revertListCommand(7), reply });
   const redMain: Rule = { when: new RegExp(`^gh run list --branch main --workflow check --commit ${MERGE_SHA} `), reply: out(RUN_FAILURE) };
 
   it('verifyMain run again after a revert PR exists: exit 4, no second revert, the earlier PR named', async () => {
@@ -702,6 +796,28 @@ describe('mergePr: deferMain and verifyMain', () => {
     expect(result).toMatchObject({ outcome: 'reverted', exit: 3 });
     expect(count(cmds, /^gh pr list --head revert\/pr-7 /)).toBe(1);
     expect(count(cmds, /^git revert/)).toBe(1);
+  });
+
+  // 2.5.7: gh pr list --head matches a branch of that name in a fork too. A fork's PR named revert/pr-7 is not a revert
+  // this loop made, so it does not stop the revert; one from this repository (or one whose origin is not shown) still does.
+  it('asks gh whether each revert PR comes from a fork', () => {
+    expect(revertListCommand(7)).toBe('gh pr list --head revert/pr-7 --state all --json number,state,isCrossRepository');
+  });
+
+  it('a revert PR from a fork does not count: the one revert goes ahead', async () => {
+    const fork = out(JSON.stringify([{ number: 9, state: 'OPEN', isCrossRepository: true }]));
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert(fork)], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'reverted', exit: 3 });
+    expect(count(cmds, /^git revert/)).toBe(1);
+  });
+
+  it('one from this repository still stops it, beside a fork\'s, and the message names only this repository\'s', async () => {
+    const both = out(JSON.stringify([{ number: 9, state: 'OPEN', isCrossRepository: true }, { number: 8, state: 'MERGED', isCrossRepository: false }]));
+    const { result, cmds } = await go([mergedPr, redMain, priorRevert(both)], { verifyMain: MERGE_SHA, worktree: null });
+    expect(result).toMatchObject({ outcome: 'error', exit: 4 });
+    expect(result.message).toContain('already has a revert PR from an earlier run: #8 (MERGED)');
+    expect(result.message).not.toContain('#9');
+    expect(count(cmds, /^git revert|^gh pr create/)).toBe(0);
   });
 
   it('verifyMain stops at mainWaitMs with a run still going: outcome pending, exit 5, no revert', async () => {
@@ -861,6 +977,33 @@ describe('scripts/merge-pr.js (spawned through a symlink with fake gh and git)',
     }
   }, 120_000);
 
+  it('--reviewed-sha is passed to the merge: a head not built on it is refused before gh pr merge (2.5.7)', () => {
+    const rules = (code: number) => [
+      { match: '^git fetch origin$', stdout: '' },
+      { match: `^git merge-base --is-ancestor ${OLDER} ${HEAD}$`, code },
+      ...SPAWN_RULES(CHECKS_GREEN),
+    ];
+    const no = spawnWorld({ syncPolicy: 'conflict', mainCi: 'check' }, rules(1));
+    const r = no.run(['7', '--repo', no.repo, '--reviewed-sha', OLDER]);
+    expect(r.status).toBe(2);
+    expect(JSON.parse(r.stdout.trim())).toMatchObject({ outcome: 'refused', exit: 2, mergeSha: null });
+    expect(no.calls().filter((c) => /^gh pr merge/.test(c.cmd))).toHaveLength(0);
+    const yes = spawnWorld({ syncPolicy: 'conflict', mainCi: 'check' }, rules(0));
+    const ok = yes.run(['7', '--repo', yes.repo, '--reviewed-sha', OLDER]);
+    expect(ok.status).toBe(0);
+    expect(yes.calls().map((c) => c.cmd)).toContain(`git merge-base --is-ancestor ${OLDER} ${HEAD}`);
+  }, 120_000);
+
+  it('--reviewed-sha needs a commit sha and goes only with a merge (not --verify-main or --state) (2.5.7)', () => {
+    const w = spawnWorld({ syncPolicy: 'conflict', mainCi: 'check' }, SPAWN_RULES(CHECKS_GREEN));
+    for (const args of [['--reviewed-sha', 'HEAD'], ['--reviewed-sha', ''], ['--reviewed-sha'], ['--verify-main', MERGE_SHA, '--reviewed-sha', HEAD], ['--state', '--reviewed-sha', HEAD]]) {
+      const r = w.run(['7', '--repo', w.repo, ...args]);
+      expect(r.status, args.join(' ')).toBe(4);
+      expect(JSON.parse(r.stdout.trim()).message, args.join(' ')).toMatch(/^usage:/);
+    }
+    expect(w.calls()).toHaveLength(0);
+  }, 120_000);
+
   it('a repo without .claude/loop.local.json: exit 4 with a JSON error line', () => {
     const w = spawnWorld({}, []);
     const r = w.run(['7', '--repo', join(w.repo, 'scripts')]);
@@ -976,7 +1119,7 @@ async function goLocked(w: ReturnType<typeof lockWorld>, lock: unknown, rules: R
   const f = fakeRunner([...rules, ...baseRules()]);
   const sleeps: number[] = [];
   const result = await mergePr(
-    { pr: 7, repo: REPO, worktree: o.worktree === null ? undefined : (o.worktree ?? WT), dryRun: o.dryRun ?? false, deferMain: o.deferMain, verifyMain: o.verifyMain, mainWaitMs: o.mainWaitMs, tempDir: '/tmp', project: { ...PROJECT, ...o.project } },
+    { pr: 7, repo: REPO, worktree: o.worktree === null ? undefined : (o.worktree ?? WT), dryRun: o.dryRun ?? false, deferMain: o.deferMain, verifyMain: o.verifyMain, mainWaitMs: o.mainWaitMs, reviewedSha: o.reviewedSha, tempDir: '/tmp', project: { ...PROJECT, ...o.project } },
     {
       run: async (cmd: string, opts?: { cwd?: string }) => {
         o.log?.push(`${o.tag ?? ''}${cmd}`);
