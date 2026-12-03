@@ -620,6 +620,7 @@ describe('2.1 fast lane: a Lane: fast task skips the critic', () => {
     changedFiles: ['docs/notes/a.md'],
     addedText: 'a synthetic added line',
     decisions: ['D1 | keep the wording | the conventional default | yes'],
+    assumptions: [],
     testCountBeforeOut: '40\n',
     testCountAfterOut: '41\n',
     ...over,

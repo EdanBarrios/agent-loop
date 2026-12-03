@@ -54,8 +54,15 @@
 // run again, at most twice more, and the task is then parked naming the lock's holder.
 // v2.5.9: a choice outside the decision envelope stops a worker only when no cautious way forward exists (a choice inside
 // the envelope that leaves the human-only matter undecided). The worker takes it and records it under Assumptions: in the
-// PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block, and result.assumptions
-// lists every line for review after the wave.
+// PR body; the critic's item 8 checks each line, the fast lane's decision check skips that block (since 2.5.10 a PR that
+// records any assumption loses the fast lane: see v2.5.10 below), and result.assumptions lists every line for review after
+// the wave.
+// v2.5.10: a Lane: fast PR that records assumptions loses the fast lane, so the critic reviews them before the merge. Any
+// source sends it there on its own: the task's record (every worker round's structured lines), this round's worker result,
+// or the PR body's Assumptions block as the facts relay read it (its own field, or its Decisions lines when they run into
+// the block). fastLaneEligible gives the reason. A facts answer without the assumptions array counts as no facts, so the
+// critic reviews the PR. Lines read from the PR body join the task's record (result.assumptions). A critic MERGE is not
+// reused for a CI-only change when a later round added an Assumptions line that MERGE did not see.
 
 export const meta = {
   name: 'wave-loop',
@@ -628,8 +635,9 @@ function combineVerdict(criticVerdict, ci) {
 // @bundle-start lane
 // generated from claude/lib/lane.js by scripts/bundle-workflows.js: do not edit
 // Fast-lane check: decides whether a task may skip the critic. Pure functions, no I/O: the workflow
-// supplies every input (changed files, added diff text, test counts, Decisions lines, the CI result),
-// the worker reports none of them. The rules are the spec's "Fast lane" fixed decision.
+// supplies every input (changed files, added diff text, test counts, Decisions and Assumptions lines, the CI result),
+// the worker reports none of them, except its Assumptions lines (2.5.10), which can only send a PR to the critic. The
+// rules are the spec's "Fast lane" fixed decision.
 // The path matcher here also serves the critic's owned-paths check.
 
 
@@ -647,6 +655,8 @@ function combineVerdict(criticVerdict, ci) {
  * @property {string[]} changedFiles     from `gh pr view --json files`
  * @property {string} addedText          added lines of `gh pr diff`
  * @property {string[]|string} decisions the PR body's `Decisions:` lines (id | choice | reason | reversible)
+ * @property {string[]|string} [assumptions] 2.5.10: the `Assumptions:` lines the PR records (the workers' structured lines and
+ *                                         the PR body's block, as the facts relay read it); any line sends the PR to the critic
  * @property {{ forbiddenStrings?: string[], fastLane?: FastLaneConfig }} project
  * @property {{ state?: string }} ci     the waitForCi result
  * @property {{ before: number, after: number }} testCount  from fastLane.testCountCommand on the default branch and on the PR head
@@ -801,6 +811,16 @@ function assumptionLines(assumptions) {
   return out;
 }
 
+/**
+ * 2.5.10: every Assumptions line a PR records, each once: the given lines (a worker's array, or a PR body block with or
+ * without its heading) and an `Assumptions:` block inside the Decisions text, when that text runs into one. Decisions text
+ * counts only under an Assumptions heading, so a decision line is never read as an assumption.
+ */
+function recordedAssumptions(assumptions, decisions) {
+  const inDecisions = rawLines(decisions).some((l) => ASSUMPTIONS_HEADING.test(l)) ? assumptionLines(decisions) : [];
+  return [...new Set([...assumptionLines(assumptions), ...inDecisions])];
+}
+
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
   // 'invariant' and 'fixed_decision' appear in benign sentences ("touches no invariant"); the deny
   // paths and the forbidden strings guard those, and the critic's STOP rule still applies elsewhere.
@@ -847,7 +867,7 @@ function decisionProblem(decisions) {
  * @returns {{ eligible: boolean, reason: string }}
  */
 function fastLaneEligible(input) {
-  const { task, changedFiles, addedText, decisions, project, ci, testCount, laneUsedInWave } = input || {};
+  const { task, changedFiles, addedText, decisions, assumptions, project, ci, testCount, laneUsedInWave } = input || {};
   const no = (reason) => ({ eligible: false, reason });
   const cfg = project?.fastLane ?? {};
 
@@ -885,9 +905,13 @@ function fastLaneEligible(input) {
   const problem = decisionProblem(decisions);
   if (problem) return no(problem);
 
+  // 2.5.10: a PR that records assumptions goes to the critic, which checks each line (item 8) before the merge.
+  const recorded = recordedAssumptions(assumptions, decisions);
+  if (recorded.length > 0) return no(`the PR records ${recorded.length} assumption(s), so the critic reviews them`);
+
   return {
     eligible: true,
-    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope (${used + 1} of ${cap} this wave)`,
+    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope, no assumptions recorded (${used + 1} of ${cap} this wave)`,
   };
 }
 // @bundle-end lane
@@ -1071,7 +1095,7 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.9'
+const LOOP_VERSION = '2.5.10'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1351,6 +1375,7 @@ const FACTS_SCHEMA = {
     changedFiles: { type: 'array', items: { type: 'string' } },
     addedText: { type: 'string' },
     decisions: { type: 'array', items: { type: 'string' } },
+    assumptions: { type: 'array', items: { type: 'string' } },
     testCountBeforeOut: { type: 'string' },
     testCountAfterOut: { type: 'string' },
     note: { type: 'string' },
@@ -2055,21 +2080,23 @@ You gather facts about one pull request of the ${NAME} repository for a determin
 Work from ${REPO} (cd there first). Run these commands, one after the other:
 1. gh pr view ${n} --json files -q '.files[].path'  -> changedFiles: one array entry per path.
 2. gh pr diff ${n}  -> addedText: every added line (lines starting with a single + that are not the +++ header), the leading + removed, joined with newlines, verbatim.
-3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line, the Assumptions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such block.
+3. gh pr view ${n} --json body -q .body  -> decisions: the lines under the Decisions: heading of the PR body, up to the first blank line, the Assumptions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such block. From the same body -> assumptions: the lines under its Assumptions heading (written as Assumptions:, as ## Assumptions or in bold as **Assumptions:**), up to the Decisions: line or the next heading, verbatim, one array entry per line; an empty array when there is no such heading.
 4. cd ${REPO} && ${cmd}  -> testCountBeforeOut: its stdout, verbatim.
 5. cd ${wt} && ${cmd}  -> testCountAfterOut: its stdout, verbatim.
-If the permission system denies a command, or a command cannot be run, return status "blocked" with the reason in note and stop; do not try another way. Otherwise return status "ran" with the five fields.`
+If the permission system denies a command, or a command cannot be run, return status "blocked" with the reason in note and stop; do not try another way. Otherwise return status "ran" with the six fields.`
 }
 
 async function gatherFacts(t, w, tag, ph) {
   const factsLabel = `facts:${t.id} ${roundLabel(tag)}`
   const r = await ask(factsPrompt(t, w), { label: factsLabel, phase: ph.review, schema: FACTS_SCHEMA, ...RELAY_MODEL })
   if (!r) await probeAfterNull(factsLabel)
-  if (!r || r.status !== 'ran' || !Array.isArray(r.changedFiles)) return null
+  // 2.5.10: an answer without the assumptions array cannot show the PR records none, so it is no answer (fail closed).
+  if (!r || r.status !== 'ran' || !Array.isArray(r.changedFiles) || !Array.isArray(r.assumptions)) return null
   return {
     changedFiles: r.changedFiles,
     addedText: String(r.addedText || ''),
     decisions: Array.isArray(r.decisions) ? r.decisions : [],
+    assumptions: r.assumptions,
     testCount: { before: parseCount(r.testCountBeforeOut), after: parseCount(r.testCountAfterOut) },
   }
 }
@@ -2099,7 +2126,7 @@ async function ciOnlySince(t, w, tag, ph, since) {
 // One review round: the critic and the CI wait run in parallel, combineVerdict decides.
 // approved: the previous round's MERGE critic result, if any (see ciOnlySince).
 // Returns { action: 'merge'|'fix'|'stop'|'nocritic'|'escalate', critic, ci, fixItems, notes, what, question }.
-async function reviewRound(t, w, tag, ph, approved) {
+async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   const st = taskState(t)
   let testEdits = null // the test-edits report of this round, 'unavailable', or null when no report was asked for
   let checklistEmpty = false
@@ -2149,6 +2176,7 @@ async function reviewRound(t, w, tag, ph, approved) {
       return { action: 'escalate', ...ciEscalation(d, ci) }
     }
     const [facts, report] = await Promise.all([factsP, testEditsReport(t, w, tag, ph)])
+    addBodyAssumptions(t.id, facts)
     testEdits = report
     const editsBlock = testEditsBlocks(report)
     if (facts && editsBlock) {
@@ -2159,6 +2187,8 @@ async function reviewRound(t, w, tag, ph, approved) {
         changedFiles: facts.changedFiles,
         addedText: facts.addedText,
         decisions: facts.decisions,
+        // 2.5.10: every Assumptions line the PR records sends it to the critic (fail closed: any one source is enough).
+        assumptions: unionAssumptions(unionAssumptions(results[t.id].pr && results[t.id].pr.assumptions, w.assumptions), facts.assumptions),
         project: P,
         ci,
         testCount: facts.testCount,
@@ -2181,7 +2211,14 @@ async function reviewRound(t, w, tag, ph, approved) {
   } else {
     ciP = awaitCi(t, w, tag, ph, false)
     ciP.catch(() => {})
-    if (approved && approved.verdict === 'MERGE' && SHA_RE.test(String(approved.prHeadSha || ''))) {
+    // 2.5.10: the MERGE is reused only for the Assumptions lines it saw; a line a fix or finish round added since is
+    // reviewed by the critic (item 8), whatever the diff.
+    const reusable = approved && approved.verdict === 'MERGE' && SHA_RE.test(String(approved.prHeadSha || ''))
+    const seen = new Set(Array.isArray(approvedAssumptions) ? approvedAssumptions : [])
+    const added = reusable ? taskAssumptions(t, w).filter((l) => !seen.has(l)) : []
+    if (added.length > 0) {
+      log(`${t.id} critic round ${tag}: not reused, ${added.length} assumption line(s) added since the approved head; the critic reviews them`)
+    } else if (reusable) {
       const delta = await ciOnlySince(t, w, tag, ph, approved.prHeadSha)
       if (delta) {
         skipped = { criticSkipped: 'ci-only', ciOnlyReason: String(delta.reason || '') }
@@ -2523,13 +2560,29 @@ function unionAssumptions(a, b) {
   return [...new Set([...assumptionLines(a), ...assumptionLines(b)])]
 }
 
+// 2.5.10: the lines the facts relay read from the PR body's Assumptions block (its own field, or Decisions lines that run
+// into the block) join the task's record, each once beside the workers' lines, so result.assumptions, a chain's count and
+// the scorecards list them even when no worker returned them.
+function addBodyAssumptions(id, facts) {
+  const pr = results[id] && results[id].pr
+  if (!pr || !facts) return
+  pr.assumptions = unionAssumptions(pr.assumptions, recordedAssumptions(facts.assumptions, facts.decisions))
+}
+
+// 2.5.10: the task's Assumptions lines now, each once: its record and this round's worker result.
+function taskAssumptions(t, w) {
+  return unionAssumptions(results[t.id] && results[t.id].pr && results[t.id].pr.assumptions, w && w.assumptions)
+}
+
 // Review and merge until the PR is merged, reverted or parked. Returns { w, state: 'merged'|'reverted'|'parked' }.
 async function reviewAndMerge(t, initialWorker, ph) {
   let w = initialWorker
   let approved = null // the last critic MERGE, kept while later rounds only fix CI (see ciOnlySince)
+  let approvedAssumptions = [] // 2.5.10: the task's Assumptions lines when that MERGE was given
   for (let round = 1; round <= FIX_ROUNDS; round++) {
-    const rr = await reviewRound(t, w, round, ph, approved)
+    const rr = await reviewRound(t, w, round, ph, approved, approvedAssumptions)
     approved = rr.critic && rr.critic.verdict === 'MERGE' ? rr.critic : null
+    approvedAssumptions = approved ? taskAssumptions(t, w) : []
     let items
     let notes
     if (rr.action === 'merge') {

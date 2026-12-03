@@ -1,6 +1,7 @@
 // Fast-lane check: decides whether a task may skip the critic. Pure functions, no I/O: the workflow
-// supplies every input (changed files, added diff text, test counts, Decisions lines, the CI result),
-// the worker reports none of them. The rules are the spec's "Fast lane" fixed decision.
+// supplies every input (changed files, added diff text, test counts, Decisions and Assumptions lines, the CI result),
+// the worker reports none of them, except its Assumptions lines (2.5.10), which can only send a PR to the critic. The
+// rules are the spec's "Fast lane" fixed decision.
 // The path matcher here also serves the critic's owned-paths check.
 
 import { HUMAN_ONLY_CATEGORIES, classify } from './envelope.js';
@@ -19,6 +20,8 @@ import { HUMAN_ONLY_CATEGORIES, classify } from './envelope.js';
  * @property {string[]} changedFiles     from `gh pr view --json files`
  * @property {string} addedText          added lines of `gh pr diff`
  * @property {string[]|string} decisions the PR body's `Decisions:` lines (id | choice | reason | reversible)
+ * @property {string[]|string} [assumptions] 2.5.10: the `Assumptions:` lines the PR records (the workers' structured lines and
+ *                                         the PR body's block, as the facts relay read it); any line sends the PR to the critic
  * @property {{ forbiddenStrings?: string[], fastLane?: FastLaneConfig }} project
  * @property {{ state?: string }} ci     the waitForCi result
  * @property {{ before: number, after: number }} testCount  from fastLane.testCountCommand on the default branch and on the PR head
@@ -173,6 +176,16 @@ export function assumptionLines(assumptions) {
   return out;
 }
 
+/**
+ * 2.5.10: every Assumptions line a PR records, each once: the given lines (a worker's array, or a PR body block with or
+ * without its heading) and an `Assumptions:` block inside the Decisions text, when that text runs into one. Decisions text
+ * counts only under an Assumptions heading, so a decision line is never read as an assumption.
+ */
+export function recordedAssumptions(assumptions, decisions) {
+  const inDecisions = rawLines(decisions).some((l) => ASSUMPTIONS_HEADING.test(l)) ? assumptionLines(decisions) : [];
+  return [...new Set([...assumptionLines(assumptions), ...inDecisions])];
+}
+
 const HUMAN_ONLY_WORDS = HUMAN_ONLY_CATEGORIES
   // 'invariant' and 'fixed_decision' appear in benign sentences ("touches no invariant"); the deny
   // paths and the forbidden strings guard those, and the critic's STOP rule still applies elsewhere.
@@ -219,7 +232,7 @@ export function decisionProblem(decisions) {
  * @returns {{ eligible: boolean, reason: string }}
  */
 export function fastLaneEligible(input) {
-  const { task, changedFiles, addedText, decisions, project, ci, testCount, laneUsedInWave } = input || {};
+  const { task, changedFiles, addedText, decisions, assumptions, project, ci, testCount, laneUsedInWave } = input || {};
   const no = (reason) => ({ eligible: false, reason });
   const cfg = project?.fastLane ?? {};
 
@@ -257,8 +270,12 @@ export function fastLaneEligible(input) {
   const problem = decisionProblem(decisions);
   if (problem) return no(problem);
 
+  // 2.5.10: a PR that records assumptions goes to the critic, which checks each line (item 8) before the merge.
+  const recorded = recordedAssumptions(assumptions, decisions);
+  if (recorded.length > 0) return no(`the PR records ${recorded.length} assumption(s), so the critic reviews them`);
+
   return {
     eligible: true,
-    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope (${used + 1} of ${cap} this wave)`,
+    reason: `fast lane: ${files.length} file(s) inside Owns, none denied, no forbidden string, CI green, test count ${before} to ${after}, decisions inside the envelope, no assumptions recorded (${used + 1} of ${cap} this wave)`,
   };
 }

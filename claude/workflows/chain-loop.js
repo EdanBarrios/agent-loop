@@ -6,13 +6,16 @@
 // itself never calls workflow() and runs exactly as in v1. Chaining follows project.chain (default: chain after wave 1
 // when the first-pass merge rate is at least 0.7; chain: false runs one wave and stops).
 // Returns { waves: [waveResult...], stoppedBecause, remaining: [wave ids], error? }. stoppedBecause is one of
-// complete, chain_off, gate_fail, escalation, reality_gap, first_pass_low, learning_gate, child_error.
+// complete, chain_off, gate_fail, escalation, reality_gap, first_pass_low, learning_gate, assumptions_cap, child_error.
+// assumptions_cap (2.5.10): the assumptions recorded across the chain's waves so far (each wave result's `assumptions`)
+// reached project.maxAssumptions (default 5). The chain stops after the wave that reached it; below the cap, assumptions
+// never stop the chain.
 // A wave-loop call that throws stops the chain and is reported in error; it is never retried.
 // All decision logic is in claude/lib/chain.js; this script only wires the runtime's workflow() and log() to it.
 
 export const meta = {
   name: 'chain-loop',
-  description: 'Run several waves in order through wave-loop, stopping on a failed gate, an escalation, a reality gap or a low first-pass rate',
+  description: 'Run several waves in order through wave-loop, stopping on a failed gate, an escalation, a reality gap, a low first-pass rate or too many assumptions waiting for a human',
   whenToUse: 'After the learning wave of a project has been read by a human; pass .claude/loop.local.json as args.project and the waves as args.waves.',
   phases: [{ title: 'Waves', detail: 'One wave-loop run per wave, in order; the chain stops as soon as shouldContinue says no' }],
 }
@@ -143,6 +146,7 @@ function openBefore(gates, wave) {
 
 const DEFAULT_AFTER = '1';
 const DEFAULT_MIN_FIRST_PASS_RATE = 0.7;
+const DEFAULT_MAX_ASSUMPTIONS = 5;
 
 /**
  * Chain settings with defaults applied. `chain: false` is handled by the caller; any other non-object
@@ -170,15 +174,40 @@ function firstPassRate(waveResult) {
 }
 
 /**
+ * 2.5.10: how many assumptions may wait for a human across a chain's waves before it stops: project.maxAssumptions when it
+ * is a whole number of at least 1, else 5.
+ * @param {any} project
+ * @returns {number}
+ */
+function assumptionsCap(project) {
+  const m = project && project.maxAssumptions;
+  return Number.isInteger(m) && m >= 1 ? m : DEFAULT_MAX_ASSUMPTIONS;
+}
+
+/**
+ * 2.5.10: the assumptions recorded across the given wave results, the sum of each result's `assumptions` length (wave-loop
+ * 2.5.9: { task, pr, line } per line). A result without the list, or with something else there, counts 0.
+ * @param {Array<{ assumptions?: unknown[] }> | undefined} waveResults
+ * @returns {number}
+ */
+function assumptionsWaiting(waveResults) {
+  const list = Array.isArray(waveResults) ? waveResults : [];
+  return list.reduce((n, r) => n + (r && Array.isArray(r.assumptions) ? r.assumptions.length : 0), 0);
+}
+
+/**
  * Whether the chain may start the next wave. Checked in this order, so the reason is the most specific one:
- * chain_off, reality_gap, gate_fail, escalation, learning_gate, first_pass_low.
+ * chain_off, reality_gap, gate_fail, escalation, learning_gate, first_pass_low, assumptions_cap. The reasons about the
+ * wave that just finished come first; assumptions_cap (2.5.10) counts every wave so far, and below the cap assumptions
+ * never stop the chain.
  * @param {{ wave?: string, gate?: string, escalations?: Array<{ what?: string }> }} waveResult the wave that just finished
- * @param {{ chain?: false | { after?: string, minFirstPassRate?: number } }} project
+ * @param {{ chain?: false | { after?: string, minFirstPassRate?: number }, maxAssumptions?: number }} project
  * @param {string | null} nextWave the wave that would run next (informational)
  * @param {number} firstPassRate the finished wave's first-pass merge rate
+ * @param {number} [assumptions] the assumptions recorded across the chain's waves so far (assumptionsWaiting), default 0
  * @returns {{ go: boolean, reason: string | null }}
  */
-function shouldContinue(waveResult, project, nextWave, firstPassRate) {
+function shouldContinue(waveResult, project, nextWave, firstPassRate, assumptions = 0) {
   if (project && project.chain === false) return { go: false, reason: 'chain_off' };
   const { after, minFirstPassRate } = chainSettings(project);
   const escalations = Array.isArray(waveResult && waveResult.escalations) ? waveResult.escalations : [];
@@ -187,6 +216,7 @@ function shouldContinue(waveResult, project, nextWave, firstPassRate) {
   if (escalations.length > 0) return { go: false, reason: 'escalation' };
   if (compareWaves(String(waveResult.wave), after) < 0) return { go: false, reason: 'learning_gate' };
   if (!(firstPassRate >= minFirstPassRate)) return { go: false, reason: 'first_pass_low' };
+  if (assumptions >= assumptionsCap(project)) return { go: false, reason: 'assumptions_cap' };
   return { go: true, reason: null };
 }
 
@@ -231,10 +261,13 @@ async function runChain({ project, waves, workflow, log = () => {}, gates, waveL
     results.push(result);
     if (i === waves.length - 1) break;
     const rate = firstPassRate(result);
-    const decision = shouldContinue(result, project, ids[i + 1], rate);
+    // 2.5.10: the assumptions of every wave run so far, this one included; a wave that brings them to the cap is the last.
+    const waiting = assumptionsWaiting(results);
+    const decision = shouldContinue(result, project, ids[i + 1], rate, waiting);
     // failCause (wave-loop 2.5.6: infra, other or defect) is shown and returned; it never changes the decision.
     const cause = typeof result.failCause === 'string' ? result.failCause : null;
-    log(`Chain after wave ${ids[i]}: gate ${result.gate}${cause ? ` (cause ${cause})` : ''}, first-pass ${Math.round(rate * 100)}%, ${decision.go ? `continue to wave ${ids[i + 1]}` : `stop (${decision.reason})`}`);
+    const assumed = waiting > 0 ? `, ${waiting} assumption(s) waiting (cap ${assumptionsCap(project)})` : '';
+    log(`Chain after wave ${ids[i]}: gate ${result.gate}${cause ? ` (cause ${cause})` : ''}, first-pass ${Math.round(rate * 100)}%${assumed}, ${decision.go ? `continue to wave ${ids[i + 1]}` : `stop (${decision.reason})`}`);
     if (!decision.go) return { waves: results, stoppedBecause: String(decision.reason), remaining: ids.slice(i + 1), ...(cause ? { failCause: cause } : {}) };
   }
   return { waves: results, stoppedBecause: 'complete', remaining: [] };
@@ -245,7 +278,7 @@ async function runChain({ project, waves, workflow, log = () => {}, gates, waveL
 // <repo>/.claude/workflows), not by name: a name resolves from the session's directory, and a session started in the
 // loop checkout resolved a pinned old copy. args.waveLoop overrides it (a { scriptPath } or a name). Every wave result
 // must report this script's LOOP_VERSION, or the chain stops with an error that names both versions.
-const LOOP_VERSION = '2.5.9'
+const LOOP_VERSION = '2.5.10'
 const WAVE_LOOP = args.waveLoop || (P.repo ? { scriptPath: `${P.repo}/.claude/workflows/wave-loop.js` } : 'wave-loop')
 
 phase('Waves')

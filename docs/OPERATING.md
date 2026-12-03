@@ -70,7 +70,8 @@ differ; a wave-loop older than 2.2.0 has no such check, and its scorecard carrie
 From `~/dev/agent-loop`, launch the loop workflows by `scriptPath` (`~/dev/agent-loop/claude/workflows/<name>.js`).
 `chain-loop` runs each wave through `workflow({ scriptPath: '<repo>/.claude/workflows/wave-loop.js' })`, the copy
 linked into the project, not by name (`args.waveLoop` overrides it), and stops with an error that names both versions
-when a wave reports another `loopVersion` than its own.
+when a wave reports another `loopVersion` than its own. Its stop reasons, in the order it checks them, are under
+"Assumptions before the merge and across waves (2.5.10)".
 
 Build the args from the spec instead of by hand:
 
@@ -345,12 +346,47 @@ user-facing wording, although the spec already allowed clearly marked placeholde
   blocks no longer reads as one. Both headings are recognised in the same forms: plain (`Decisions:`, `Assumptions:`),
   as a markdown heading (`## Decisions`) or in bold (`**Decisions:**`). The Assumptions block ends at a `Decisions:`
   heading, a blank line or any other heading, and every line after it is checked as a decision again, so a block that
-  ends too early fails closed. A Decisions line that names a human-only category is still refused. A fast-lane PR skips
-  the critic, so its assumptions are not reviewed before the merge, only after.
+  ends too early fails closed. A Decisions line that names a human-only category is still refused. Since 2.5.10 a
+  fast-lane PR that records assumptions loses the fast lane, so the critic reviews them before the merge (see below).
 - **Review after the wave.** The result carries `assumptions: [{ task, pr, line }]`: every line from the workers'
   results, fix and finish rounds included (a later round adds lines, never erases them), in task order. The scorecard lists them under "Assumptions to review", and the session
   reports them with the gate. Each stands until a human answers its question, by the step in its last field or in the
   spec.
+
+### Assumptions before the merge and across waves (2.5.10)
+
+The three open questions of 2.5.9, as the maintainer decided them.
+
+- **A PR that records assumptions loses the fast lane.** A `Lane: fast` task whose PR records any assumption goes to the
+  critic, which checks each line (item 8) before the merge. Any one source is enough, so the check fails closed: the
+  task's record (every worker round's structured `assumptions`), this round's worker result, or the PR body's
+  `Assumptions:` block in any heading form (plain, `##` or bold). The fast-lane facts relay already reads the PR body for
+  the Decisions lines, so it now also returns the block's lines as `assumptions`, and Decisions lines that run into the
+  block count too. A block that says only `none` records nothing. `fastLaneEligible()` in `claude/lib/lane.js` gives the
+  reason, logged as `<task>: not fast lane, the critic reviews it: the PR records <n> assumption(s), so the critic reviews
+  them`. A Decisions problem is still the reason named when both apply. A facts answer without the `assumptions` array
+  counts as no facts, as one without `changedFiles` does, so the critic reviews the PR. Lines read from the PR body join
+  the task's record, each once beside the workers' lines, so they reach `result.assumptions`, a chain's count and both
+  scorecards. A critic MERGE is not reused for a CI-only change (`criticSkipped: 'ci-only'`) when a fix or finish round
+  added an Assumptions line since that MERGE: the critic reviews the new line, logged as `<task> critic round <n>: not
+  reused, <k> assumption line(s) added since the approved head; the critic reviews them`.
+- **A chain stops once 5 assumptions are waiting.** `chain-loop` goes on past waves that recorded assumptions, and adds
+  up those recorded across the waves it has run (each wave result's `assumptions`; a result without the list counts 0).
+  After each wave it checks, in this order, and the first that holds is `stoppedBecause`: `chain_off`
+  (`project.chain: false`), `reality_gap` (an escalation names a reality gap), `gate_fail` (a gate other than `PASS`),
+  `escalation` (an open escalation), `learning_gate` (the wave is before `chain.after`), `first_pass_low` (the
+  first-pass MERGE rate is under `chain.minFirstPassRate`) and, new, `assumptions_cap`: the total has reached
+  `project.maxAssumptions` (default 5; a whole number of at least 1, anything else uses 5). The chain stops after the
+  wave that reached it, and `remaining` lists the waves not run. Below the cap, assumptions never stop the chain. The
+  cap is checked last: the other reasons are about the wave that just finished and name what to fix first, while the
+  cap counts every wave so far, and the existing reasons keep their order. A chain that ran every wave stops with
+  `complete`, also when its last wave reached the cap, and a wave-loop call that throws or reports another loop version
+  stops it with `child_error`. Once there is one, the log line after each wave shows the count:
+  `<n> assumption(s) waiting (cap <cap>)`.
+- **The pooled scorecard lists them.** `loop-scorecard.py --pool` prints an "Assumptions to review" section before the
+  decision rule: every assumption of the pooled runs, grouped by wave and then task, each with its PR as in a wave
+  scorecard, and the total. Runs of one wave (a relaunch) list a task's line once. With none it prints
+  `None recorded.` The section only reads: a human still answers each assumption.
 
 ### Wave-loop wiring (2.5.0)
 
@@ -512,7 +548,9 @@ escaped file attributes a task to the last run that merged it): the rates with t
 escaped defects, fix items by cause, checklist failures per checklist number and tokens per task, with no per-task
 section, and then the decision rule. Pool the waves since the last role change before reading a rate against a threshold.
 A rate leaves out only tasks that never started (`paused`, parked for a parked dependency, a tail not run): a task
-whose worker ran and delivered no PR counts as not first-pass, and a fast-lane MERGE counts as first-pass.
+whose worker ran and delivered no PR counts as not first-pass, and a fast-lane MERGE counts as first-pass. Since 2.5.10
+it also lists every assumption of the runs under "Assumptions to review", before the decision rule, by wave and then
+task with each PR, and the total (see "Assumptions before the merge and across waves (2.5.10)").
 
 ### Labelling the critic: scripts/label-sheet.py (2.4.0)
 
@@ -640,6 +678,7 @@ run file for `loop-scorecard.py` to read.
 | `mergeMethod` | `"merge"` (default, a merge commit) or `"squash"` (one commit per PR, so a branch's intermediate commits, such as one that briefly held private data, never reach the default branch's history); script mode only, the v2 merger agent always merges. Another value fails the preflight |
 | `fastLane` | `{ "enabled": false, "maxPerWave": 3, "denyPaths": [], "testCountCommand": "" }` by default; off until a human turns it on per project, and nothing is eligible without `testCountCommand` |
 | `realityCheck` | `{ "command": "...", "readOnly": true }`: a read-only command run after the wave; a blocking gap it reports fails the gate |
+| `maxAssumptions` | 2.5.10: `chain-loop` stops with `assumptions_cap` after the wave that brings the assumptions recorded across its waves to this many; default 5 (a whole number of at least 1, anything else uses 5). Below it, assumptions never stop a chain |
 | `gates` | path to a JSON list of human steps (`id`, `what`, `before` wave, `status`); the session parses it and passes it as `args.gates`, and a step still open before this wave stops it |
 
 ## What is here
@@ -662,7 +701,7 @@ run file for `loop-scorecard.py` to read.
   (`python3 -I scripts/wave-timeline.py <result.json> --titles > timeline.svg`).
 - `scripts/loop-scorecard.py`: per-wave scorecard (rounds, fix items by cause, critic findings, the integration
   review, tokens and minutes per role, rates with 95% intervals, critic misses including escaped defects, and the
-  decision rule for moving a role's model or effort); `--pool` prints one table across waves.
+  decision rule for moving a role's model or effort); `--pool` prints one table across waves and lists their assumptions.
 - `scripts/dep-state.js`, `scripts/isolation.js`: the dependency-state and isolation relays' scripts (2.5.0, read only, run from
   `.claude/scripts`). `dep-state.js --repo <path> --task <id>... [--prefix task/]` prints whether each task's PR is merged and its merge
   commit is on the default branch; `isolation.js --repo <path>` reports the sandbox and credential-read deny rules from the settings files.

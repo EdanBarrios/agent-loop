@@ -741,7 +741,7 @@ describe('2.2 (b) the test-edits relay, its report in the critic prompt and its 
   describe('in the fast lane', () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
     const fastTask = taskOf({ lane: 'fast', owns: 'docs/notes/' });
-    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions: ['D1 | keep the wording | the conventional default | yes'], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions: ['D1 | keep the wording | the conventional default | yes'], assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
     const fastAnswers = (over: Record<string, Answer22> = {}): Record<string, Answer22> => ({ 'worker:9.1': opened, 'facts:9.1 r1': facts, 'critic:9.1 r1': mergeFull, 'merger:9.1': merged, ...over });
 
     it('a non-zero count with no Test edits: section makes the task not eligible: the critic reviews it, with the report', async () => {
@@ -858,7 +858,7 @@ describe('2.2 (c) the critic checklist is checked for completeness', () => {
 
   it('fast-lane and CI-only rounds are not checked and record no checklistEmpty', async () => {
     const FAST = { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } };
-    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions: ['D1 | keep the wording | the conventional default | yes'], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+    const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'a synthetic added line', decisions: ['D1 | keep the wording | the conventional default | yes'], assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
     const fast = await run22({ 'worker:9.1': opened, 'facts:9.1 r1': facts, 'merger:9.1': merged }, { project: FAST, tasks: [taskOf({ lane: 'fast', owns: 'docs/notes/' })] });
     expect(fast.rounds[0]).toMatchObject({ lane: 'fast' });
     expect(fast.rounds[0]).not.toHaveProperty('checklistEmpty');

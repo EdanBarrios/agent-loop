@@ -22,7 +22,9 @@ Pooled mode (reads only, prints to stdout; takes no wave or date):
     python3 -I scripts/loop-scorecard.py --pool <workflow-output.json>... [--escaped-from <escaped.json>]
 
 prints one table across the given runs, each file one run (task ids may repeat between runs and are kept apart): the
-rates with their intervals, fix items by cause, checklist failures and tokens per task, with no per-task section.
+rates with their intervals, fix items by cause, checklist failures and tokens per task, with no per-task section. From
+loop 2.5.10 it also lists every assumption of the runs under "Assumptions to review", by wave and then task, with the
+total; runs of one wave (a relaunch) list a task's line once.
 
 Several output files (a wave relaunched after escalations) are merged in order: agents accumulate, a task's
 later record replaces its earlier one, and escalations from every run are listed.
@@ -220,7 +222,7 @@ def merge_results(paths):
     """Merge several output files of one wave: agents accumulate, a task's later record replaces its earlier
     one (rounds accumulate), escalations and reality gaps from every run are kept, decisions are keyed by id,
     assumptions by task and line."""
-    result = {"gate": "?", "failCause": None, "models": {}, "tasks": {}, "escalations": [], "decisions": [], "assumptions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
+    result = {"wave": None, "gate": "?", "failCause": None, "models": {}, "tasks": {}, "escalations": [], "decisions": [], "assumptions": [], "reality": None, "timings": {}, "loopVersions": [], "integration": None, "states": {}}
     agents = []
     decisions = {}
     assumptions = {}
@@ -229,6 +231,8 @@ def merge_results(paths):
         r, a = load(path)
         agents.extend(a)
         result["gate"] = r.get("gate", "?")
+        if r.get("wave") not in (None, ""):
+            result["wave"] = str(r.get("wave"))
         # wave-loop 2.5.6: the worst escalation cause of a FAIL (infra, other or defect); the last run's, like the gate.
         result["failCause"] = r.get("failCause") if isinstance(r.get("failCause"), str) else None
         result["loopVersions"].append(r.get("loopVersion"))
@@ -447,6 +451,45 @@ def cost_section(records, rows):
 
 def ordered_roles(by_role):
     return [r for r in STANDARD_ROLES if r in by_role] + sorted(r for r in by_role if r not in STANDARD_ROLES)
+
+
+ASSUMPTIONS_INTRO = [
+    "Cautious choices workers took on questions only a human can answer (loop 2.5.9), each as",
+    "`id | question for the human | cautious choice taken | how to change it later`. Each stands until a human answers it.",
+]
+
+
+def assumption_line(a):
+    """One assumption as the scorecards list it: task, PR and the line verbatim."""
+    pr = a.get("pr")
+    where = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
+    return f"- {a.get('task', '?')} ({where}): {str(a.get('line', '')).replace(chr(10), ' ')}"
+
+
+def natural_key(value):
+    """Wave and task ids in natural order, as chain-loop compares waves: digit runs as numbers, 0 < 0a < 1 < 2 < 10."""
+    return [(0, int(p), "") if p[:1].isdecimal() else (1, 0, p) for p in re.findall(r"\d+|\D+", str(value))]
+
+
+def pooled_assumptions(by_wave):
+    """Loop 2.5.10: the pooled runs' assumptions, read only, by wave and then task (a task's lines in the order they were
+    recorded), in the line format of a wave scorecard's section. by_wave maps a wave id to {(task, line): entry}."""
+    out = ["## Assumptions to review", ""]
+    total = sum(len(entries) for entries in by_wave.values())
+    if not total:
+        return out + ["None recorded.", ""]
+    waves = [w for w in sorted(by_wave, key=natural_key) if by_wave[w]]
+    out.extend(ASSUMPTIONS_INTRO)
+    out.append("")
+    out.append(f"Total: {total} assumption(s) in {len(waves)} wave(s).")
+    out.append("")
+    for wave in waves:
+        out.append(f"### Wave {wave}")
+        out.append("")
+        for a in sorted(by_wave[wave].values(), key=lambda a: natural_key(a.get("task") or "")):
+            out.append(assumption_line(a))
+        out.append("")
+    return out
 
 
 def ledger(decisions):
@@ -834,13 +877,10 @@ def main(wave, date, paths, out_path=None, escaped=None, escaped_from=None, reco
     out.append("## Assumptions to review")
     out.append("")
     if result["assumptions"]:
-        out.append("Cautious choices workers took on questions only a human can answer (loop 2.5.9), each as")
-        out.append("`id | question for the human | cautious choice taken | how to change it later`. Each stands until a human answers it.")
+        out.extend(ASSUMPTIONS_INTRO)
         out.append("")
         for a in result["assumptions"]:
-            pr = a.get("pr")
-            where = f"PR #{pr}" if isinstance(pr, int) and not isinstance(pr, bool) else "no PR"
-            out.append(f"- {a.get('task', '?')} ({where}): {str(a.get('line', '')).replace(chr(10), ' ')}")
+            out.append(assumption_line(a))
     else:
         out.append("None recorded.")
     out.append("")
@@ -1015,12 +1055,17 @@ def pool_report(paths, escaped_from=None):
     agents = []
     findings = []
     versions = []
+    assumptions = {}
     for i, path in enumerate(paths, 1):
         result, run_agents = merge_results([path])
         rows.extend(task_rows(result, run_agents, i))
         agents.extend(run_agents)
         versions.extend(result["loopVersions"])
         findings.extend((result.get("integration") or {}).get("findings") or [])
+        # 2.5.10: keyed by task and line within a wave, as a wave scorecard merges a relaunch; the later entry wins.
+        wave = assumptions.setdefault(result["wave"] or "?", {})
+        for a in result["assumptions"]:
+            wave[(a.get("task"), a.get("line"))] = a
     ignored = attach_escaped(rows, load_escaped(escaped_from)) if escaped_from else []
     by_role, _ = role_rows(agents, {})
     total_tokens = sum(r["tokens"] for r in by_role.values())
@@ -1072,6 +1117,7 @@ def pool_report(paths, escaped_from=None):
         out.append("None.")
     out.append("")
     out.extend(checklist_section(rows))
+    out.extend(pooled_assumptions(assumptions))
     out.append("## Decision rule")
     out.append("")
     out.extend(decision_rule(rows, bool(escaped_from), has_listed_finding(rows, findings)))
