@@ -1457,6 +1457,23 @@ ${
   } ${SYNC_STEP} Add a PR comment (gh pr comment) listing each fix item and the check output tail. Do not merge. Return the structured result with the same prNumber, branch and worktree.`
 }
 
+// v2.5.11: the paperwork step before the critic (see paperworkStep). It asks for the Test edits section or the restored
+// assertions and nothing else: no full check and no sync, since CI runs on the head after it.
+function paperworkPrompt(t, w, report) {
+  const n = w.prNumber
+  return `You are a worker on the ${NAME} repository on task ${t.id}: ${t.title}, paperwork before the review. ${COMMON_RULES}
+Task text: ${t.text}
+You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
+${WORKER_NOTES}
+Your PR: #${n} ${w.prUrl || ''} on branch ${w.branch}. Your worktree is ${w.worktree || wtPath(t)}; cd there and git pull --ff-only. If the worktree is missing, recreate it: cd ${REPO} && git fetch origin && git worktree add ${w.worktree || wtPath(t)} ${w.branch}.
+The PR removes or changes assertions of test files after its test-first commit, and its body has no Test edits section (${TEST_EDITS_FORMS}). The report of scripts/test-edits.js (the counts are exact, a long list is cut; git diff ${report.testFirstCommit || '<test-first commit>'}..HEAD over the test files shows all of it):
+${JSON.stringify(report)}
+Settle every one of these assertions in one of two ways, and do nothing else:
+(a) The change is right: give it one line in a \`Test edits:\` section of the PR body, with the file, the old and the new assertion, and why the change is right. Read the body first (gh pr view ${n} --json body -q .body), keep the rest of it as it is, and write it back with gh pr edit ${n} --body-file <file>.
+(b) The change is not right: restore the assertion, run that test file, then commit and push with a plain git push. If the restored assertion fails, do not change the code in this step: put the edit back, and say in its line of the section that the change is not justified and what fails.
+The critic reviews the PR next and checks every line of the section, so do not justify a change you cannot defend. Do not edit any other file or part of the PR, do not run the full check (CI runs it) and do not merge. Return the structured result with the same prNumber, branch and worktree; checkCommand and checkExitCode are those of the test file you ran, or "none" and 0; decisions, assumptions and questions are empty unless this step added one.`
+}
+
 // A worker that returns before its check has finished (checkExitCode -1) is sent back to finish it, at most
 // FINISH_ROUNDS times, instead of being escalated. Wave 5 of the pilot project (28 Oct 2026) lost a whole relaunch to this:
 // nine tasks queued on two check slots and a sleeping laptop made two workers give up and report "blocked".
@@ -1978,9 +1995,9 @@ function slimReport(line) {
 }
 // The test-edits report of the PR head, or 'unavailable' (logged). A relay that printed no JSON line is run once more; one that
 // is blocked, returned nothing or printed a failure line is not.
-async function testEditsReport(t, w, tag, ph) {
+async function testEditsReport(t, w, tag, ph, suffix = '') {
   const command = `node ${SCRIPTS}/test-edits.js ${w.prNumber} --repo ${REPO}`
-  const base = `test-edits:${t.id} ${roundLabel(tag)}`
+  const base = `test-edits:${t.id} ${roundLabel(tag)}${suffix}`
   const st = taskState(t)
   const unavailable = (why) => {
     log(`${base} unavailable: ${why}; the critic reads the test diff itself`)
@@ -2004,6 +2021,19 @@ async function testEditsReport(t, w, tag, ph) {
 // True when assertions were removed or changed after the test-first commit and the PR body has no Test edits section.
 function testEditsBlocks(report) {
   return !!report && typeof report === 'object' && report.bodySection !== true && report.assertionsRemoved + report.assertionsChanged > 0
+}
+// v2.5.11: the report blocks, so the worker goes back once before the critic, to justify or restore the assertions, and the
+// report runs again. It uses no fix round. Over a project's waves 1 to 6 (loops 2.5.1 to 2.5.8, Dec 2026) about 9 of 24 fix
+// items were PR-body paperwork, each found by a critic call and settled in a fix round. Whatever the worker answers, the new
+// report decides: when it still blocks, the critic runs and the gate below applies as before.
+async function paperworkStep(t, w, tag, ph, report) {
+  const label = `worker:${t.id} paperwork${tag === 'reopen' ? ' reopen' : tag}`
+  log(`${t.id}: ${report.assertionsRemoved + report.assertionsChanged} assertion(s) removed or changed with no Test edits section; back to the worker once before the critic (paperwork, no fix round)`)
+  const done = await callWorker(t, paperworkPrompt(t, w, report), { label, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
+  addAssumptions(t.id, done)
+  if (!done) log(`${label} returned nothing; the round goes on`)
+  else if (done.status === 'blocked') log(`${label} is blocked (${(done.questions || []).join('; ') || 'no question given'}); the round goes on`)
+  return testEditsReport(t, w, tag, ph, ' paperwork')
 }
 // A MERGE becomes FIX, and a FIX gets the item, whatever else the critic said; a STOP stays a STOP (the spec itself is wrong).
 function gateTestEdits(t, critic, report) {
@@ -2077,13 +2107,15 @@ function roundLabel(tag) {
 // from a chunk shorter than CI_MISSING_MIN is not final: wait-ci.js caps its missing window at its own timeout.
 // Chunk 1 keeps the label `ci:<id> r<n>`; later chunks add ` c2`, ` c3`. A result with no parseable JSON line is run once more
 // (label + ` retry`); a block or an empty relay result is not retried. Never throws: { ok: false, what, question }.
-async function awaitCi(t, w, tag, ph, bounded) {
+// suffix (2.5.11) names a second wait of the same round; stopped() true ends the wait before its next chunk, for a caller that
+// no longer wants its result.
+async function awaitCi(t, w, tag, ph, bounded, { suffix = '', stopped = () => false } = {}) {
   const budgetMin = bounded ? CI_FIX_WAIT_MIN : CI_RELAY_MAX_MIN
-  const base0 = `ci:${t.id} ${roundLabel(tag)}${bounded ? ' fix' : ''}`
+  const base0 = `ci:${t.id} ${roundLabel(tag)}${suffix}${bounded ? ' fix' : ''}`
   let spentMin = 0
   let elapsedMs = 0
   let last = null
-  for (let chunk = 1; spentMin < budgetMin; chunk++) {
+  for (let chunk = 1; spentMin < budgetMin && !stopped(); chunk++) {
     const chunkMin = Math.min(CI_CHUNK_MIN, budgetMin - spentMin)
     const command = `node ${SCRIPTS}/wait-ci.js ${w.prNumber} --repo ${REPO} --timeout-min ${chunkMin}`
     const base = chunk === 1 ? base0 : `${base0} c${chunk}`
@@ -2173,7 +2205,8 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   const st = taskState(t)
   let testEdits = null // the test-edits report of this round, 'unavailable', or null when no report was asked for
   let checklistEmpty = false
-  const rec = (critic, ci, extra) => results[t.id].rounds.push({ ...roundRecord(tag, critic, ci), ...(testEdits === null ? {} : { testEdits }), ...(checklistEmpty ? { checklistEmpty: true } : {}), ...(extra || {}) })
+  let paperwork = false // 2.5.11: the worker was sent back for the Test edits section before the critic
+  const rec = (critic, ci, extra) => results[t.id].rounds.push({ ...roundRecord(tag, critic, ci), ...(testEdits === null ? {} : { testEdits }), ...(paperwork ? { paperwork: true } : {}), ...(checklistEmpty ? { checklistEmpty: true } : {}), ...(extra || {}) })
   // The critic (with its completeness check), then the high-findings route. An empty checklist is recorded, not retried.
   const criticCall = async () => {
     const prompt = criticPrompt(t, w, tag, testEdits)
@@ -2252,7 +2285,7 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
     }
     critic = await criticCall()
   } else {
-    ciP = awaitCi(t, w, tag, ph, false)
+    ciP = awaitCi(t, w, tag, ph, false, { stopped: () => paperwork })
     ciP.catch(() => {})
     // 2.5.10: the MERGE is reused only for the Assumptions lines it saw; a line a fix or finish round added since is
     // reviewed by the critic (item 8), whatever the diff.
@@ -2272,6 +2305,13 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
     }
     if (!critic) {
       testEdits = await testEditsReport(t, w, tag, ph)
+      if (testEditsBlocks(testEdits)) {
+        paperwork = true
+        testEdits = await paperworkStep(t, w, tag, ph, testEdits)
+        // The step may have pushed: the wait above was for the old head, so its result is dropped and this one counts.
+        ciP = awaitCi(t, w, tag, ph, false, { suffix: ' paperwork' })
+        ciP.catch(() => {})
+      }
       critic = await criticCall()
     }
   }
