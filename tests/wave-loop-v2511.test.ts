@@ -362,3 +362,31 @@ describe('2.5.11 (B) workers are told about positive controls in the critic\'s o
     expect(count(source)).toBe(1);
   });
 });
+
+// ---- C1. the forms of the Test edits section ----
+describe('2.5.11 (C1) every text that names the Test edits section says which forms count', () => {
+  const FORMS = 'a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`';
+  const edited = { testFirstCommit: 'abc1234', files: [], assertionsRemoved: 0, assertionsChanged: 1, bodySection: false, note: null };
+
+  it('the worker prompt, the critic\'s report, the gate item and producer.md', async () => {
+    const { prompts, out } = await runWave({
+      ...happy('9.1'),
+      'test-edits:9.1 r1': ran(edited),
+      'worker:9.1 fix1': opened('9.1', 7),
+      'ci:9.1 r2': green,
+      'critic:9.1 r2': criticMerge,
+    });
+    expect(prompts['worker:9.1'][0]).toContain(FORMS);
+    expect(prompts['critic:9.1 r1'][0]).toContain(`bodySection is true when the PR body has a Test edits section: ${FORMS}`);
+    expect(out.tasks['9.1'].rounds[0].fixItems[0].provedBy).toContain(`the PR body has no Test edits section (${FORMS})`);
+    expect(readFileSync(join(root, 'claude', 'agents', 'producer.md'), 'utf8')).toContain(FORMS);
+  });
+
+  it('no text still says that only a line starting with it counts', () => {
+    const texts = ['claude/workflows/wave-loop.js', 'claude/lib/testedits.js', 'claude/agents/producer.md', 'claude/agents/critic.md', 'docs/OPERATING.md'].map((f) => readFileSync(join(root, f), 'utf8'));
+    for (const text of texts) {
+      expect(text).not.toMatch(/line\s+(?:that\s+)?start(?:s|ing)\s+with\s+[`"]?Test edits/i);
+      expect(text).toMatch(/Test edits/);
+    }
+  });
+});

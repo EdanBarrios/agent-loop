@@ -779,7 +779,7 @@ describe('2.2 the worker prompt and the agent files describe the Test edits: sec
     const { prompts } = await run22({ ...happy22 });
     const p = prompts['worker:9.1'][0];
     expect(p).toContain('Test edits: if you remove or change an assertion in a test file after your test-first commit');
-    expect(p).toContain('a line that starts with `Test edits:`');
+    expect(p).toContain('a `Test edits:` section to the PR body (a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`)');
     expect(p).toMatch(/one line per removed or changed assertion/);
     expect(p).toMatch(/blocks the merge/);
     expect(p).toMatch(/leave the section out when you edited no assertion/i);
@@ -934,7 +934,7 @@ function with259(snapshot: string): string {
 
 // 2.5.11 (tests/wave-loop-v2511.test.ts): a worker settles an external fact itself, as the loop-worker agent type has no
 // Agent tool, and is told about positive controls in the words of checklist item 1. The stored snapshots are compared with
-// that sentence replaced and the one new line, after the Autonomy rule, put in.
+// that sentence replaced and the one new line, after the Autonomy rule, put in; the Test edits rule names the section's forms.
 const CONTROLS_LINE =
   'Positive controls: Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input. A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).';
 const WORKER_2511: Array<[string, string]> = [
@@ -943,12 +943,21 @@ const WORKER_2511: Array<[string, string]> = [
     `Settle an external fact yourself with WebFetch or WebSearch before you decide.\n${CONTROLS_LINE}`,
   ],
 ];
+// Only the build prompt has the Test edits rule; the other three are compared without it, as before.
+const EDITS_2511: Array<[string, string]> = [
+  [
+    'add a line that starts with `Test edits:` to the PR body, then one line per removed or changed assertion',
+    'add a `Test edits:` section to the PR body (a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`), with one line per removed or changed assertion',
+  ],
+  ['the workflow blocks the merge when the PR body has no such line.', 'the workflow blocks the merge when the PR body has no such section.'],
+];
 function with2511(snapshot: string): string {
   let s = snapshot;
   for (const [from, to] of WORKER_2511) {
     expect(s.split(from)).toHaveLength(2);
     s = s.replace(from, to);
   }
+  for (const [from, to] of EDITS_2511) s = s.replace(from, to);
   return s;
 }
 const current = (snapshot: string) => with2511(with259(with257(snapshot)));
