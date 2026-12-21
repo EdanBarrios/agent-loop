@@ -592,3 +592,38 @@ describe('2.5.11 (C2) a missing Test edits section goes back to the worker befor
     expect(out.gate).toBe('PASS');
   });
 });
+
+// ---- docs/OPERATING.md ----
+describe('2.5.11 docs/OPERATING.md', () => {
+  const doc = readFileSync(join(root, 'docs', 'OPERATING.md'), 'utf8');
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+
+  it('has a 2.5.11 section on the roles, the guard, the controls and the paperwork step', () => {
+    const start = doc.indexOf('### Real roles, positive controls and paperwork (2.5.11)');
+    expect(start).toBeGreaterThan(doc.indexOf('### Assumptions before the merge and across waves (2.5.10)'));
+    const section = flat(doc.slice(start, doc.indexOf('\n### ', start + 5)));
+    for (const part of ['`loop-worker`', '`loop-critic`', '`project.agentTypes: false`', 'agent type "loop-worker" is not known in this session', 'start a new session in', 'scripts/critic-bash.js']) expect(section).toContain(part);
+    // What the guard is not, and when it does not run at all.
+    expect(section).toMatch(/guard against mistakes, not a sandbox/);
+    for (const part of ['`node -e`', '`python3 -c`', 'trust dialog']) expect(section).toContain(part);
+    expect(section).toMatch(/positive control/i);
+    for (const part of ['worker:<id> paperwork<round>', '`paperwork: true`', 'no fix round', 'first-pass MERGE']) expect(section).toContain(part);
+  });
+
+  it('the config table has agentTypes, the cause table the unknown type, and the file list the new files', () => {
+    expect(doc).toMatch(/^\| `agentTypes` \| .*2\.5\.11.*`false`/m);
+    expect(doc).toMatch(/^\| `other` \| .*agent type the session does not know \(2\.5\.11\)/m);
+    expect(flat(doc.slice(doc.indexOf('## What is here')))).toMatch(/loop-worker and loop-critic.*`scripts\/critic-bash\.js`/);
+  });
+});
+
+// ---- the version ----
+describe('2.5.11 the loop version', () => {
+  it('package.json, wave-loop, chain-loop and the wave result agree', async () => {
+    expect(LOOP_VERSION).toBe('2.5.11');
+    expect(source).toContain("const LOOP_VERSION = '2.5.11'");
+    expect(readFileSync(join(root, 'claude', 'workflows', 'chain-loop.js'), 'utf8')).toContain("const LOOP_VERSION = '2.5.11'");
+    const { out } = await runWave(happy('9.1'));
+    expect(out.loopVersion).toBe('2.5.11');
+  });
+});

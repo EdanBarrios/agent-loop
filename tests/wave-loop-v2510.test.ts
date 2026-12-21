@@ -401,17 +401,17 @@ describe('2.5.10 (4) docs/OPERATING.md', () => {
 });
 
 // ---- 5. the version ----
-describe('2.5.10 (5) the loop version is 2.5.10', () => {
+describe('2.5.10 (5) the loop version is 2.5.11', () => {
   it('package.json, wave-loop, chain-loop and the wave result agree', async () => {
-    expect(LOOP_VERSION).toBe('2.5.10');
-    expect(source).toContain("const LOOP_VERSION = '2.5.10'");
-    expect(chainSource).toContain("const LOOP_VERSION = '2.5.10'");
+    expect(LOOP_VERSION).toBe('2.5.11');
+    expect(source).toContain("const LOOP_VERSION = '2.5.11'");
+    expect(chainSource).toContain("const LOOP_VERSION = '2.5.11'");
     const { out } = await runWave({
       'worker:9.1': opened('9.1', 7),
       'ci:9.1 r1': green,
       'critic:9.1 r1': criticMerge,
       'merger:9.1': mergeRan(),
     });
-    expect(out.loopVersion).toBe('2.5.10');
+    expect(out.loopVersion).toBe('2.5.11');
   });
 });
