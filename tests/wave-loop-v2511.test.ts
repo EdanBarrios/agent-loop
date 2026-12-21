@@ -1,0 +1,316 @@
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// Loop 2.5.11. (A) Waves run with real roles: every worker call is a loop-worker, every critic call and the integration
+// review a loop-critic (claude/agents/), whose Bash passes a guard; an agent type the session does not know ends in an
+// escalation, never in a generic agent. The guard's rules have their own cases in claude/lib/criticbash.test.ts; this
+// file runs the bundled workflow (same harness as tests/wave-loop-v2510.test.ts), the hook script, the docs and the version.
+const root = join(import.meta.dirname, '..');
+const source = readFileSync(join(root, 'claude', 'workflows', 'wave-loop.js'), 'utf8').replace(/^export const meta/m, 'const meta');
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const LOOP_VERSION: string = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+
+type Json = Record<string, any>;
+type Opts = { label: string; model?: string; effort?: string; phase?: string; schema?: Json; agentType?: string };
+type Answer = unknown | ((opts: Opts, prompt: string) => unknown | Promise<unknown>);
+type TaskArg = { id: string; title: string; branch: string; deps: string[]; text: string; owns: string; notes: string; lane?: string; resume?: Json };
+const task = (id: string, extra: Partial<TaskArg> = {}): TaskArg => ({ id, title: 'T', branch: `feat/${id}`, deps: [], text: 'x', owns: 'y', notes: '', ...extra });
+
+const ran = (line: unknown, exitCode = 0) => ({ status: 'ran', exitCode, stdout: `${JSON.stringify(line)}\n` });
+const BASE = 'ab'.repeat(20);
+const preflightOk = ran({ outcome: 'error', exit: 4, mergeSha: null, message: 'could not read PR #0: no pull requests found', loopVersion: LOOP_VERSION, baseSha: BASE }, 4);
+
+async function runWave(answers: Record<string, Answer>, extra: { project?: Json; tasks?: TaskArg[]; tail?: TaskArg | null } = {}) {
+  const calls: string[] = [];
+  const prompts: Record<string, string[]> = {};
+  const opts: Record<string, Opts[]> = {};
+  const logs: string[] = [];
+  const all: Record<string, Answer> = { 'preflight:merge': preflightOk, ...answers };
+  const agent = async (prompt: string, o: Opts) => {
+    calls.push(o.label);
+    (prompts[o.label] ||= []).push(prompt);
+    (opts[o.label] ||= []).push(o);
+    // Agents take time: yield a macrotask so promise chains settle in label order, not in microtask-depth order.
+    await new Promise((r) => setTimeout(r, 0));
+    const a = all[o.label];
+    const v = typeof a === 'function' ? await (a as (o: Opts, p: string) => unknown)(o, prompt) : a;
+    return v === undefined ? null : v;
+  };
+  const args = {
+    project: { name: 'Sim', repo: '/tmp/sim', github: 'o/r', worktrees: '/tmp/sim-wt', spec: 'docs/spec.md', maxBuilders: 2, maxChains: 4, mainCi: 'check', syncPolicy: 'conflict', integrationGate: 'off', ...(extra.project || {}) },
+    wave: '9',
+    tasks: extra.tasks ?? [task('9.1')],
+    tail: extra.tail ?? null,
+  };
+  const out = await new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'args', source)(
+    agent,
+    async (fns: Array<() => Promise<unknown>>) => Promise.all(fns.map((f) => f())),
+    async () => [],
+    () => {},
+    (s: string) => logs.push(s),
+    args,
+  );
+  return { out, calls, prompts, opts, logs };
+}
+
+const opened = (id: string, pr: number, over: Json = {}) => ({
+  status: 'opened',
+  branch: `feat/${id}`,
+  worktree: `/tmp/sim-wt/${id}`,
+  filesChanged: ['a'],
+  checkCommand: 'c',
+  checkExitCode: 0,
+  decisions: [],
+  assumptions: [],
+  questions: [],
+  prNumber: pr,
+  prUrl: `https://example.test/pull/${pr}`,
+  ...over,
+});
+const SHA = '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d';
+const criticMerge = { verdict: 'MERGE', prHeadSha: SHA, checklist: [], fixItems: [], findings: [], notes: '' };
+const criticFix = { ...criticMerge, verdict: 'FIX', fixItems: [{ n: 1, what: 'x', provedBy: 'y', cause: 'defect' }] };
+const mergeRan = (over: Json = {}) => ran({ outcome: 'merged', exit: 0, mergeSha: 'm1', mainSha: 'm1', ciState: 'green', failing: [], conflictFiles: [], revertPrUrl: null, message: 'merged', logTail: '', ...over });
+const green = ran({ state: 'green', failing: [], logTail: '', polls: 1, elapsedMs: 1000 });
+const probeOk = { status: 'ran', exitCode: 0, stdout: '' };
+const reviewed = { findings: [], summary: 'fine' };
+const happy = (id = '9.1', pr = 7): Record<string, Answer> => ({ [`worker:${id}`]: opened(id, pr), [`ci:${id} r1`]: green, [`critic:${id} r1`]: criticMerge, [`merger:${id}`]: mergeRan() });
+const types = (opts: Record<string, Opts[]>) => Object.fromEntries(Object.entries(opts).map(([l, list]) => [l, [...new Set(list.map((o) => o.agentType))]]));
+
+// ---- A. the two role files ----
+describe('2.5.11 (A) the agent files of a wave', () => {
+  const read = (name: string) => {
+    const text = readFileSync(join(root, 'claude', 'agents', `${name}.md`), 'utf8');
+    const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(text);
+    expect(m, name).toBeTruthy();
+    const field = (key: string) => new RegExp(`^${key}: (.*)$`, 'm').exec(m![1])?.[1];
+    return { front: m![1], body: m![2], field };
+  };
+
+  it('loop-worker has the build and web tools, loop-critic only reading ones; neither can start an agent', () => {
+    expect(read('loop-worker').field('name')).toBe('loop-worker');
+    expect(read('loop-critic').field('name')).toBe('loop-critic');
+    expect(read('loop-worker').field('tools')).toBe('Read, Write, Edit, Bash, Glob, Grep, Monitor, TaskStop, WebFetch, WebSearch');
+    expect(read('loop-critic').field('tools')).toBe('Read, Bash, Glob, Grep, WebFetch, WebSearch');
+  });
+
+  it('neither names a model or an effort (the workflow passes both), and the bodies leave the work to the task prompt', () => {
+    for (const name of ['loop-worker', 'loop-critic']) {
+      const { front, body, field } = read(name);
+      expect(front, name).not.toMatch(/^(model|effort):/m);
+      expect(field('description'), name).toMatch(/wave-loop/);
+      expect(body, name).toMatch(/task prompt/);
+      expect(body, name).toMatch(/structured result/);
+      expect(body.trim().split('\n').filter(Boolean).length, name).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('loop-critic runs scripts/critic-bash.js before every Bash call; loop-worker has no hook', () => {
+    const { front } = read('loop-critic');
+    expect(front).toContain(
+      ['hooks:', '  PreToolUse:', '    - matcher: "Bash"', '      hooks:', '        - type: command', `          command: '"\${CLAUDE_PROJECT_DIR}"/.claude/scripts/critic-bash.js'`].join('\n'),
+    );
+    expect(read('loop-worker').front).not.toContain('hooks:');
+  });
+});
+
+// ---- A. the hook script, run the way Claude Code runs it ----
+describe('2.5.11 (A) scripts/critic-bash.js', { timeout: 60_000 }, () => {
+  const script = join(root, 'scripts', 'critic-bash.js');
+  const hook = (input: string, file = script) => {
+    const r = spawnSync(file, [], { input, encoding: 'utf8' });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const bash = (command: string) => JSON.stringify({ hook_event_name: 'PreToolUse', agent_type: 'loop-critic', tool_name: 'Bash', tool_input: { command } });
+
+  it('is executable: the hook names the file, not node', () => {
+    expect(() => accessSync(script, constants.X_OK)).not.toThrow();
+  });
+
+  it('exits 2 with one line on stderr for a blocked command, and 0 without a word for an allowed one', () => {
+    const blocked = hook(bash('cd /repo && gh pr merge 7'));
+    expect(blocked).toMatchObject({ code: 2, stdout: '' });
+    expect(blocked.stderr).toMatch(/^critic-bash: blocked gh pr merge: [^\n]+\n$/);
+    expect(hook(bash('cd /repo && gh pr view 7'))).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  it('blocks input that is not JSON; passes a call that is not Bash or has no command', () => {
+    expect(hook('git status').code).toBe(2);
+    expect(hook(bash('git status')).code).toBe(0);
+    expect(hook(JSON.stringify({ tool_name: 'Read', tool_input: { command: 'git push' } })).code).toBe(0);
+    expect(hook(JSON.stringify({ tool_name: 'Bash', tool_input: {} })).code).toBe(0);
+  });
+
+  it('runs through the .claude/scripts link install.sh makes, from a project that is not an ES module', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'critic-bash-'));
+    try {
+      mkdirSync(join(dir, '.claude'));
+      symlinkSync(join(root, 'scripts'), join(dir, '.claude', 'scripts'));
+      const linked = join(dir, '.claude', 'scripts', 'critic-bash.js');
+      expect(hook(bash('git push'), linked).code).toBe(2);
+      expect(hook(bash('git status'), linked)).toEqual({ code: 0, stdout: '', stderr: '' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---- A. which type each call passes ----
+describe('2.5.11 (A) every worker, critic and integration call passes its agent type', () => {
+  // One wave through every kind of call: build, finish, fix, resume, reopen; critic, again, fallback, checklist retry.
+  const everyCall = (project: Json = {}) => {
+    const full = Array.from({ length: 9 }, (_, i) => ({ item: i + 1, pass: true, evidence: 'n/a' }));
+    return runWave(
+      {
+        'worker:9.1': opened('9.1', 7, { checkExitCode: -1 }),
+        'worker:9.1 finish1': opened('9.1', 7),
+        'ci:9.1 r1': green,
+        'critic:9.1 r1': criticFix,
+        'worker:9.1 fix1': opened('9.1', 7),
+        'ci:9.1 r2': green,
+        'critic:9.1 r2': null,
+        'probe:critic:9.1 r2': probeOk,
+        'critic:9.1 r2 again': null,
+        'critic:9.1 r2 fallback': criticMerge,
+        'merger:9.1': mergeRan({ outcome: 'reverted', exit: 3 }),
+        'worker:9.1 reopen': opened('9.1', 8),
+        'ci:9.1 reopen': green,
+        'critic:9.1 reopen': { ...criticMerge, checklist: full.slice(0, 8) },
+        'critic:9.1 reopen retry': { ...criticMerge, checklist: full },
+        'merger:9.1 reopen': mergeRan(),
+        'worker:9.2 resume': opened('9.2', 9),
+        'ci:9.2 r1': green,
+        'critic:9.2 r1': criticMerge,
+        'merger:9.2': mergeRan(),
+        'integration:wave': reviewed,
+      },
+      { project, tasks: [task('9.1'), task('9.2', { resume: { prNumber: 9, items: ['go on'], notes: '' } })] },
+    );
+  };
+  const WORKER_CALLS = ['worker:9.1', 'worker:9.1 finish1', 'worker:9.1 fix1', 'worker:9.1 reopen', 'worker:9.2 resume'];
+  const CRITIC_CALLS = ['critic:9.1 r1', 'critic:9.1 r2', 'critic:9.1 r2 again', 'critic:9.1 r2 fallback', 'critic:9.1 reopen', 'critic:9.1 reopen retry', 'critic:9.2 r1', 'integration:wave'];
+
+  it('loop-worker on every worker call, loop-critic on every critic call and the integration review, none on a relay', async () => {
+    const { out, opts } = await everyCall();
+    expect(out.gate).toBe('PASS');
+    const byLabel = types(opts);
+    for (const l of WORKER_CALLS) expect(byLabel[l], l).toEqual(['loop-worker']);
+    for (const l of CRITIC_CALLS) expect(byLabel[l], l).toEqual(['loop-critic']);
+    const rest = Object.keys(byLabel).filter((l) => !WORKER_CALLS.includes(l) && !CRITIC_CALLS.includes(l));
+    expect(rest).toEqual(expect.arrayContaining(['preflight:merge', 'ci:9.1 r1', 'test-edits:9.1 r1', 'probe:critic:9.1 r2', 'merger:9.1']));
+    for (const l of rest) expect(byLabel[l], l).toEqual([undefined]);
+  });
+
+  it('model and effort still come from models: the defaults, and the project\'s own', async () => {
+    const { opts } = await everyCall();
+    expect(opts['worker:9.1 fix1'][0]).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high' });
+    expect(opts['critic:9.1 r1'][0]).toMatchObject({ model: 'claude-fable-5-2', effort: 'high' });
+    expect(opts['critic:9.1 r2 fallback'][0]).toMatchObject({ model: 'claude-opus-5-5', effort: 'high' });
+    const own = await everyCall({ models: { worker: { model: 'w', effort: 'low' }, critic: { model: 'c', effort: 'low' } } });
+    expect(own.opts['worker:9.1'][0]).toMatchObject({ model: 'w', effort: 'low', agentType: 'loop-worker' });
+    expect(own.opts['integration:wave'][0]).toMatchObject({ model: 'c', effort: 'low', agentType: 'loop-critic' });
+  });
+
+  it('project.agentTypes false passes none, with the same calls; any other value keeps them', async () => {
+    const on = await everyCall({ agentTypes: true });
+    const off = await everyCall({ agentTypes: false });
+    expect(off.calls.sort()).toEqual(on.calls.sort());
+    for (const list of Object.values(off.opts)) for (const o of list) expect(Object.keys(o), o.label).not.toContain('agentType');
+    expect(types(on.opts)['worker:9.1']).toEqual(['loop-worker']);
+  });
+});
+
+// ---- A. an agent type the session does not know ----
+describe('2.5.11 (A) an unknown agent type ends in an escalation that names it', () => {
+  const throws = (message: string) => () => {
+    throw new Error(message);
+  };
+  const MESSAGES = [
+    (t: string) => `agent({agentType}): agent type '${t}' not found. Available agents: general-purpose, rate-limit-helper`,
+    (t: string) => `Unknown agent type: ${t}`,
+    (t: string) => `No agent named "${t}" is loaded`,
+  ];
+  const WHAT = (t: string) => `agent type "${t}" is not known in this session`;
+
+  it('a worker: the task is parked with the type, the original message and what to do, and nothing runs in its place', async () => {
+    for (const message of MESSAGES.map((m) => m('loop-worker'))) {
+      const { out, calls } = await runWave({ ...happy(), 'worker:9.1': throws(message) });
+      expect(calls.filter((c) => !c.startsWith('preflight:')), message).toEqual(['worker:9.1']);
+      expect(out.state).toEqual({ '9.1': 'parked' });
+      expect(out.gate).toBe('FAIL');
+      expect(out.failCause).toBe('other');
+      expect(out.escalations).toHaveLength(1);
+      expect(out.escalations[0]).toMatchObject({ task: '9.1', what: WHAT('loop-worker'), cause: 'other' });
+      expect(out.escalations[0].question).toContain(message);
+      expect(out.escalations[0].question).toMatch(/start a new session in \/tmp\/sim/i);
+      expect(out.escalations[0].question).toContain('project.agentTypes');
+    }
+  });
+
+  it('a critic, first call or fallback: the same, with no other critic call after it', async () => {
+    const first = await runWave({ ...happy(), 'critic:9.1 r1': throws(MESSAGES[0]('loop-critic')) });
+    expect(first.calls.filter((c) => /^(critic|probe|merger):/.test(c))).toEqual(['critic:9.1 r1']);
+    expect(first.out.escalations.map((e: Json) => e.what)).toEqual([WHAT('loop-critic')]);
+    expect(first.out.models.critic.swappedFrom).toBeUndefined();
+    const fallback = await runWave({ ...happy(), 'critic:9.1 r1': null, 'probe:critic:9.1 r1': probeOk, 'critic:9.1 r1 fallback': throws(MESSAGES[0]('loop-critic')) });
+    expect(fallback.calls.filter((c) => c.startsWith('merger:'))).toEqual([]);
+    expect(fallback.out.escalations.map((e: Json) => e.what)).toEqual([WHAT('loop-critic')]);
+  });
+
+  it('the tail\'s worker: the tail is parked and the wave still returns its result', async () => {
+    const { out } = await runWave({ ...happy(), 'worker:9.T': throws(MESSAGES[0]('loop-worker')), 'integration:wave': reviewed }, { tail: task('9.T') });
+    expect(out.state).toEqual({ '9.1': 'merged', '9.T': 'parked' });
+    expect(out.gate).toBe('FAIL');
+    expect(out.escalations).toMatchObject([{ task: '9.T', what: WHAT('loop-worker') }]);
+  });
+
+  it('the integration review: an escalation, whatever integrationGate says', async () => {
+    const { out } = await runWave({ ...happy(), 'integration:wave': throws(MESSAGES[0]('loop-critic')) });
+    expect(out.integration).toMatchObject({ ran: false });
+    expect(out.escalations).toMatchObject([{ task: 'integration', what: WHAT('loop-critic'), cause: 'other' }]);
+    expect(out.gate).toBe('FAIL');
+  });
+
+  it('control: the same runs with no error raise no escalation', async () => {
+    const { out } = await runWave({ ...happy(), 'worker:9.T': opened('9.T', 8), 'ci:9.T r1': green, 'critic:9.T r1': criticMerge, 'merger:9.T': mergeRan(), 'integration:wave': reviewed }, { tail: task('9.T') });
+    expect(out.escalations).toEqual([]);
+    expect(out.gate).toBe('PASS');
+  });
+
+  it('control: another error keeps its own handling, also when it says "not found" or names the type', async () => {
+    for (const message of ['socket closed', 'model claude-x not found', 'loop-worker stopped without a structured result']) {
+      const { out } = await runWave({ ...happy(), 'worker:9.1': throws(message) });
+      expect(out.escalations.map((e: Json) => e.what), message).toEqual(['task chain threw']);
+    }
+    const limit = await runWave({ ...happy(), 'critic:9.1 r1': throws('usage limit reached'), 'critic:9.1 r1 fallback': criticMerge });
+    expect(limit.out.models.critic).toMatchObject({ reason: 'usage_limit' });
+  });
+
+  it('control: with project.agentTypes false no error is read as an unknown type', async () => {
+    const { out } = await runWave({ ...happy(), 'worker:9.1': throws(MESSAGES[0]('loop-worker')) }, { project: { agentTypes: false } });
+    expect(out.escalations.map((e: Json) => e.what)).toEqual(['task chain threw']);
+  });
+});
+
+// ---- A. what the prompts say about outside help ----
+describe('2.5.11 (A) the worker settles an external fact itself', () => {
+  it('every worker prompt says so and none offers a subagent (loop-worker has no Agent tool)', async () => {
+    const { prompts } = await runWave({
+      'worker:9.1': opened('9.1', 7, { checkExitCode: -1 }),
+      'worker:9.1 finish1': opened('9.1', 7),
+      'ci:9.1 r1': green,
+      'critic:9.1 r1': criticFix,
+      'worker:9.1 fix1': opened('9.1', 7),
+      'ci:9.1 r2': green,
+      'critic:9.1 r2': criticMerge,
+      'merger:9.1': mergeRan(),
+    });
+    for (const l of ['worker:9.1', 'worker:9.1 finish1', 'worker:9.1 fix1']) {
+      expect(prompts[l][0], l).toContain('Settle an external fact yourself with WebFetch or WebSearch before you decide.');
+      expect(prompts[l][0], l).not.toMatch(/subagent/i);
+    }
+  });
+});

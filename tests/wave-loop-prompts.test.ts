@@ -72,7 +72,7 @@ describe('4.2 worker prompts', () => {
       expect(p, label).toContain(DECISION_FORMAT);
       expect(p, label).toMatch(/inside the (decision )?envelope, decide/i);
       expect(p, label).toMatch(/outside it, stop and ask/i);
-      expect(p, label).toMatch(/read-only research or spike subagents?/i);
+      expect(p, label).toContain('Settle an external fact yourself with WebFetch or WebSearch');
       expect(p, label).toMatch(/name the envelope rule/i);
       expect(p, label).toMatch(/not decided a third time/i);
       expect(p, label).toMatch(/failed twice/i);
@@ -931,7 +931,24 @@ function with259(snapshot: string): string {
   for (const [from, to] of STOPS_259) s = s.replace(from, to);
   return s;
 }
-const current = (snapshot: string) => with259(with257(snapshot));
+
+// 2.5.11: a worker settles an external fact itself, as the loop-worker agent type has no Agent tool
+// (tests/wave-loop-v2511.test.ts). The stored snapshots are compared with that sentence replaced.
+const WORKER_2511: Array<[string, string]> = [
+  [
+    'You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.',
+    'Settle an external fact yourself with WebFetch or WebSearch before you decide.',
+  ],
+];
+function with2511(snapshot: string): string {
+  let s = snapshot;
+  for (const [from, to] of WORKER_2511) {
+    expect(s.split(from)).toHaveLength(2);
+    s = s.replace(from, to);
+  }
+  return s;
+}
+const current = (snapshot: string) => with2511(with259(with257(snapshot)));
 
 // Regenerated for the loop perf fixes (3 Nov 2026): the ownership sentence follows the project's rule on edits outside
 // owned files, and the quick check runs through the slot wrapper. Everything else is unchanged.
