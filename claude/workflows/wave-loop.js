@@ -1394,6 +1394,12 @@ function wtPath(t) {
   return `${WT}/${t.id}`
 }
 
+// v2.5.11: the rule on positive controls, in one sentence that the critic's checklist item 1 and the worker prompts share.
+// Over a project's waves 1 to 6 (loops 2.5.1 to 2.5.8, Dec 2026) at least 6 of 24 fix items were a missing control, which
+// only the critic was told about.
+const POSITIVE_CONTROL = 'Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input.'
+const CONTROLS_RULE = `Positive controls: ${POSITIVE_CONTROL} A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).`
+
 // v2.4: the worker's own test list and the Test edits: section the workflow's test-edits gate reads in the PR body.
 const TEST_EDITS_RULE = 'Test edits: if you remove or change an assertion in a test file after your test-first commit, add a line that starts with `Test edits:` to the PR body, then one line per removed or changed assertion (the file, the old and the new assertion, and why the change is right). The critic treats an unjustified removal or change as a FIX item, and the workflow blocks the merge when the PR body has no such line. Leave the section out when you edited no assertion.'
 const IMPACT_LIST_MAX = 40
@@ -1417,6 +1423,7 @@ You own only: ${t.owns}. ${OWN_RULE}
 Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 ${impactBlock ? `\n${impactBlock}\n` : ''}
 Worktree: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} -b ${t.branch} origin/main. Then work ONLY inside ${wtPath(t)} (cd there; run ${INSTALL_CMD} there first). Never run git checkout in ${REPO}.
 Order: (1) write the acceptance test exactly as specified and commit it first, confirming it fails for the right reason before the implementation exists; (2) implement; (3) ${
@@ -1436,6 +1443,7 @@ Task text: ${t.text}
 You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 Your PR: #${prev.prNumber} ${prev.prUrl || ''} on branch ${prev.branch}. Your worktree is ${prev.worktree || wtPath(t)}; cd there and git pull --ff-only. If the worktree is missing, recreate it: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} ${t.branch}.
 The critic returned FIX with these numbered items; fix every one and nothing else:
 ${items}
@@ -1463,6 +1471,7 @@ Task text: ${t.text}
 You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 The previous worker on this task returned before ${LOCAL_CHECK_NAME} had finished, so nothing has been reviewed. Branch ${prev.branch || t.branch}, worktree ${prev.worktree || wtPath(t)}; cd there (if the worktree is missing: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} ${t.branch}). ${pr}
 Its open questions were: ${(prev.questions || []).join('; ') || 'none'}. Answer each by taking the conventional default and listing it under Decisions, unless two readings of the spec would lead to materially different work.
 Steps: (1) make sure every change is committed; (2) ${
@@ -1490,7 +1499,7 @@ const SECURITY_ITEM = `Security, when the task's owned paths or its diff touch t
 
 function criticItems() {
   return [
-    `The acceptance test exists and its commit precedes the implementation commits. Verify "fails on main" by checking that the paths or behaviour the test exercises do not exist at the PR's merge-base (git cat-file -e origin/main:<path>, or reasoning from the diff). Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input. A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist (a 50-case mutation test in another project passed this way); a missing control fails this item.`,
+    `The acceptance test exists and its commit precedes the implementation commits. Verify "fails on main" by checking that the paths or behaviour the test exercises do not exist at the PR's merge-base (git cat-file -e origin/main:<path>, or reasoning from the diff). ${POSITIVE_CONTROL} A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist (a 50-case mutation test in another project passed this way); a missing control fails this item.`,
     `Only owned paths changed (plus ${SIDE_FILES_SHORT} and merge commits from origin/main), apart from the files listed under "${OUTSIDE_EDITS}" in the PR body when the project's rules (in its read-first files) allow such edits. Check each listed edit: it is mechanical (it only follows the task's own change, such as a renamed key or call, a new required argument, an updated expected string or a regenerated block), it is within the project's limit, and it removes or weakens no assertion (no deleted or loosened expect, no deleted test case, no widened tolerance). A listed edit that fails any of these, or any other changed file outside the owned paths, fails this item.`,
     `No test touches the network or a paid API; no .skip, .only, or disabled test, and no lowered test count. Also: an assertion removed or changed after the test-first commit is a FIX item unless the PR body's \`Test edits:\` section justifies each one and the justification holds (the workflow's report is under "Test edits after the test-first commit" below).`,
     `No street address, real person, secret${FORBIDDEN ? ' or project-confidential string' : ''} anywhere in the diff.`,
