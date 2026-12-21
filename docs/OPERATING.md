@@ -406,15 +406,18 @@ The three open questions of 2.5.9, as the maintainer decided them.
   that says it is not there.
 - **The critic's Bash passes a guard.** `loop-critic.md` runs `scripts/critic-bash.js` as a PreToolUse hook before each of
   its Bash calls, from `.claude/scripts`. It refuses, with a one-line reason, the commands that change something: `git`
-  commit, push, merge, rebase, reset, checkout, switch, restore, clean, stash, tag, worktree add and remove, and branch
-  deletion; `gh pr` merge, edit, comment, review, close, create, ready and reopen; `gh api` with a writing method or with
-  fields; `gh run` rerun and cancel; `gh workflow run`; and package installs. It matches commands, not text, so a search
-  for `git push` or `git log --grep merge` passes, and so do the listing forms (`git stash list`, `git tag -l`) and a
-  GraphQL query with no mutation. It is a guard against mistakes, not a sandbox: `node -e`, `python3 -c`, a script file, a
+  add, am, apply, checkout, cherry-pick, clean, commit, merge, mv, pull, push, rebase, reset, restore, revert, rm, stash,
+  switch, tag, worktree add and remove, and branch deletion; the `gh` subcommands that write (pull requests, issues, runs,
+  workflows, releases, labels, secrets, variables, caches, repositories, gists); `gh api` with a writing method or with
+  fields; and package installs. It matches commands, not text, so a search for `git push` or `git log --grep merge`
+  passes, and so do the listing forms and dry runs (`git stash list`, `git tag -l`, `git clean -n`, `git apply --check`)
+  and a GraphQL query with no mutation. A command its parser fails on is refused. It is a guard against mistakes, not a sandbox: `node -e`, `python3 -c`, a script file, a
   file redirect and any command not on the list can still write.
 - **The guard runs only in a trusted folder.** Claude Code runs an agent file's hooks only after the workspace trust dialog
   was accepted for the project's own folder; until then the critic runs without the guard. Start one interactive session in
-  the repo and accept the dialog before its first wave.
+  the repo and accept the dialog before its first wave. Claude Code also runs the command when the hook cannot start or
+  takes longer than its 10 seconds, so on a machine where new processes stall the critic is unguarded too, and waits those
+  10 seconds for each command. A project whose `loopScripts` points elsewhere needs the `.claude/scripts` link as well.
 - **Workers know the rule on positive controls.** Every test that asserts a rejection, refusal, quarantine or error needs a
   positive control in the same file. Only the critic's checklist item 1 said so, and over a project's waves 1 to 6 (loops
   2.5.1 to 2.5.8, Dec 2026) at least 6 of 24 fix items were a missing control. The same sentence is now in every
@@ -424,7 +427,8 @@ The three open questions of 2.5.9, as the maintainer decided them.
   the section or restore the assertion and nothing else. The report then runs again (`test-edits:<id> r<n> paperwork`) and
   the critic reviews that state. The CI wait started before the step is dropped, and a new one (`ci:<id> r<n> paperwork`)
   covers the head after it. The step costs one worker call and those two relays, and no fix round; the round records
-  `paperwork: true`. If the section is still missing, the gate makes the verdict FIX as before. There is no step on a reused MERGE, on an
+  `paperwork: true`. If the section is still missing, the gate makes the verdict FIX as before; when
+  the second report is not available, the first one still gates the round. There is no step on a reused MERGE, on an
   unavailable report or in the fast lane, and at most one per round. `--timings` counts it with the fix rounds.
 - **First-pass rates before and after are not the same measure.** A missing section no longer turns round 1 into a FIX, so
   the first-pass MERGE rate rises from 2.5.11 on without a better first diff. Do not pool waves across that line for the

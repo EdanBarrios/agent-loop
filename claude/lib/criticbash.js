@@ -262,24 +262,35 @@ function afterOptions(words, valued) {
 }
 
 const GIT_VALUED = ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--attr-source']
-const GIT_WRITES = new Set(['commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'clean'])
+const GIT_WRITES = new Set(['commit', 'push', 'pull', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'cherry-pick', 'revert', 'am', 'add', 'rm', 'mv'])
+const APPLY_READS = new Set(['--check', '--stat', '--numstat', '--summary'])
 const TAG_LISTS = /^(-l|--list|-n\d*|--(no-)?contains|--(no-)?merged|--points-at|--sort|--format|--column|-v|--verify)(=|$)/
 
 /** @param {string[]} args @returns {string|null} what the git command changes with, or null */
 function gitWrite(args) {
   const [sub, ...rest] = afterOptions(args, GIT_VALUED)
   if (GIT_WRITES.has(sub)) return `git ${sub}`
+  if (sub === 'clean' && !rest.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n/.test(a))) return 'git clean'
+  if (sub === 'apply' && (rest.includes('--apply') || !rest.some((a) => APPLY_READS.has(a)))) return 'git apply'
   if (sub === 'stash' && !['list', 'show'].includes(rest[0])) return 'git stash'
   if (sub === 'tag' && rest.length > 0 && !rest.some((a) => TAG_LISTS.test(a))) return 'git tag'
   if (sub === 'worktree' && ['add', 'remove'].includes(rest[0])) return `git worktree ${rest[0]}`
-  if (sub === 'branch' && rest.some((a) => a === '--delete' || /^-[a-zA-Z]*[dD]/.test(a))) return 'git branch -d'
+  if (sub === 'branch' && rest.some((a) => a === '--delete' || /^-[afqrv]*[dD][afqrvdD]*$/.test(a))) return 'git branch -d'
   return null
 }
 
 const GH_WRITES = {
-  pr: ['merge', 'edit', 'comment', 'review', 'close', 'create', 'ready', 'reopen'],
-  run: ['rerun', 'cancel'],
-  workflow: ['run'],
+  pr: ['merge', 'edit', 'comment', 'review', 'close', 'create', 'ready', 'reopen', 'checkout', 'lock', 'unlock', 'update-branch', 'revert'],
+  run: ['rerun', 'cancel', 'delete'],
+  workflow: ['run', 'enable', 'disable'],
+  issue: ['create', 'edit', 'comment', 'close', 'reopen', 'delete', 'lock', 'unlock', 'pin', 'unpin', 'transfer', 'develop'],
+  release: ['create', 'edit', 'delete', 'upload', 'delete-asset'],
+  label: ['create', 'edit', 'delete', 'clone'],
+  secret: ['set', 'delete'],
+  variable: ['set', 'delete'],
+  cache: ['delete'],
+  repo: ['create', 'edit', 'delete', 'fork', 'rename', 'sync', 'archive', 'unarchive', 'set-default'],
+  gist: ['create', 'edit', 'delete', 'rename'],
 }
 
 /** @param {string[]} args @returns {string|null} */

@@ -2030,7 +2030,8 @@ function testEditsBlocks(report) {
 // v2.5.11: the report blocks, so the worker goes back once before the critic, to justify or restore the assertions, and the
 // report runs again. It uses no fix round. Over a project's waves 1 to 6 (loops 2.5.1 to 2.5.8, Dec 2026) about 9 of 24 fix
 // items were PR-body paperwork, each found by a critic call and settled in a fix round. Whatever the worker answers, the new
-// report decides: when it still blocks, the critic runs and the gate below applies as before.
+// report decides: when it still blocks, the critic runs and the gate below applies as before. A new report that is not
+// available decides nothing, so the one before the step still gates the round (reviewRound's gateReport).
 async function paperworkStep(t, w, tag, ph, report) {
   const label = `worker:${t.id} paperwork${tag === 'reopen' ? ' reopen' : tag}`
   log(`${t.id}: ${report.assertionsRemoved + report.assertionsChanged} assertion(s) removed or changed with no Test edits section; back to the worker once before the critic (paperwork, no fix round)`)
@@ -2041,14 +2042,15 @@ async function paperworkStep(t, w, tag, ph, report) {
   return testEditsReport(t, w, tag, ph, ' paperwork')
 }
 // A MERGE becomes FIX, and a FIX gets the item, whatever else the critic said; a STOP stays a STOP (the spec itself is wrong).
-function gateTestEdits(t, critic, report) {
+// earlier: the report is the one from before the paperwork step, because the one after it was not available.
+function gateTestEdits(t, critic, report, earlier = false) {
   if (!critic || (critic.verdict !== 'MERGE' && critic.verdict !== 'FIX') || !testEditsBlocks(report)) return critic
   const items = Array.isArray(critic.fixItems) ? critic.fixItems : []
   const n = items.reduce((m, i) => Math.max(m, Number(i && i.n) || 0), 0) + 1
   const item = {
     n,
     what: TEST_EDITS_ITEM,
-    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no Test edits section (${TEST_EDITS_FORMS}): justify each one there, one line per assertion, with gh pr edit, or restore it`,
+    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no Test edits section (${TEST_EDITS_FORMS}): justify each one there, one line per assertion, with gh pr edit, or restore it${earlier ? '. This report is from before the paperwork step (the one after it was not available): when the section is there by now, or the assertion is restored, leave it as it is' : ''}`,
     cause: 'defect',
   }
   if (critic.verdict === 'MERGE') log(`${t.id}: critic said MERGE but ${report.assertionsRemoved + report.assertionsChanged} assertion(s) were removed or changed with no Test edits: section; turned into FIX`)
@@ -2209,6 +2211,7 @@ async function ciOnlySince(t, w, tag, ph, since) {
 async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   const st = taskState(t)
   let testEdits = null // the test-edits report of this round, 'unavailable', or null when no report was asked for
+  let gateReport = null // 2.5.11: the report before the paperwork step, when the one after it was not available
   let checklistEmpty = false
   let paperwork = false // 2.5.11: the worker was sent back for the Test edits section before the critic
   const rec = (critic, ci, extra) => results[t.id].rounds.push({ ...roundRecord(tag, critic, ci), ...(testEdits === null ? {} : { testEdits }), ...(paperwork ? { paperwork: true } : {}), ...(checklistEmpty ? { checklistEmpty: true } : {}), ...(extra || {}) })
@@ -2312,7 +2315,12 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
       testEdits = await testEditsReport(t, w, tag, ph)
       if (testEditsBlocks(testEdits)) {
         paperwork = true
-        testEdits = await paperworkStep(t, w, tag, ph, testEdits)
+        const before = testEdits
+        testEdits = await paperworkStep(t, w, tag, ph, before)
+        if (testEdits === 'unavailable') {
+          gateReport = before
+          log(`${t.id} critic round ${tag}: no report after the paperwork step, so the report before the paperwork step still counts for the gate`)
+        }
         // The step may have pushed: the wait above was for the old head, so its result is dropped and this one counts.
         ciP = awaitCi(t, w, tag, ph, false, { suffix: ' paperwork' })
         ciP.catch(() => {})
@@ -2321,7 +2329,7 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
     }
   }
   st.criticUsed = true
-  critic = gateTestEdits(t, critic, testEdits)
+  critic = gateTestEdits(t, critic, gateReport || testEdits, gateReport !== null)
 
   if (!critic) {
     rec(null, null)
