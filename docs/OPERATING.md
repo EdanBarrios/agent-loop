@@ -239,7 +239,7 @@ such as the fast lane or a CI-only FIX. A round that reused an earlier MERGE (`c
 |---|---|
 | `infra` | the loop knows it was the tooling or a service: a worker, merger or relay that returned nothing or printed no JSON line, the merge lock held |
 | `defect` | a reviewer or a check found a problem in the code: a critic STOP, a FIX left after the last round, CI or main red again, a sync conflict after its fix round, an integration finding, a reality block |
-| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read (since 2.5.7 also a head not built on the reviewed commit; since 2.5.8 a reviewed commit already on the base branch), a critic MERGE without a reviewed head sha (2.5.7; since 2.5.8 also one that is not 40 characters), a preflight problem, a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
+| `other` | what the loop cannot attribute: a permission block, a worker's question, CI or the check on main still pending at its timeout (a queue, or a test the PR made hang), no CI check reported (a CI outage or a workflow that does not trigger), a check on main that ended in an error, a merge refusal it cannot read (since 2.5.7 also a head not built on the reviewed commit; since 2.5.8 a reviewed commit already on the base branch), a critic MERGE without a reviewed head sha (2.5.7; since 2.5.8 also one that is not 40 characters), a preflight problem, an agent type the session does not know (2.5.11), a usage limit (a pause, or a short one on both critic models: `critic agent returned nothing`) |
 
 An escalation that only follows another (`dependency <id> parked`, `main not verified after <id>`, `tail not run`,
 `unschedulable`) takes the worst cause of the tasks it names (`defect`, then `other`, then `infra`; `other` when they
@@ -387,6 +387,48 @@ The three open questions of 2.5.9, as the maintainer decided them.
   decision rule: every assumption of the pooled runs, grouped by wave and then task, each with its PR as in a wave
   scorecard, and the total. Runs of one wave (a relaunch) list a task's line once. With none it prints
   `None recorded.` The section only reads: a human still answers each assumption.
+
+### Real roles, positive controls and paperwork (2.5.11)
+
+- **Workers and critics run as their own agent types.** Before 2.5.11 every agent of a wave was a generic one with all
+  tools, and only its prompt said what it was. Now every worker call (build, finish, fix, resume, reopen, paperwork) runs
+  as `loop-worker`, and every critic call (the retries and the fallback model too) and the integration review as
+  `loop-critic`, both in `claude/agents/`. A `loop-worker` has the file, Bash and web tools and cannot start other agents:
+  it settles an external fact itself, with WebFetch or WebSearch. A `loop-critic` has no Edit or Write. Model and effort
+  still come from `models`. Relays, the v2 merger agent and spec-review run as before. `project.agentTypes: false` turns
+  the types off.
+- **An unknown type stops the task and says so.** Agent types are read from `.claude/agents` of the directory the session
+  started in, when it started. A session started elsewhere (also one that launches the workflow by `scriptPath`), or before
+  the loop was linked, does not know them. The task then escalates `agent type "loop-worker" is not known in this session`
+  (cause `other`) with the runtime's own message, and the question says to start a new session in the project repo and
+  relaunch. No generic agent runs in its place. An unknown type in the integration review escalates the same way, whatever
+  `integrationGate` says. The runtime's wording is not documented, so the match is loose: a message about an agent type
+  that says it is not there.
+- **The critic's Bash passes a guard.** `loop-critic.md` runs `scripts/critic-bash.js` as a PreToolUse hook before each of
+  its Bash calls, from `.claude/scripts`. It refuses, with a one-line reason, the commands that change something: `git`
+  commit, push, merge, rebase, reset, checkout, switch, restore, clean, stash, tag, worktree add and remove, and branch
+  deletion; `gh pr` merge, edit, comment, review, close, create, ready and reopen; `gh api` with a writing method or with
+  fields; `gh run` rerun and cancel; `gh workflow run`; and package installs. It matches commands, not text, so a search
+  for `git push` or `git log --grep merge` passes, and so do the listing forms (`git stash list`, `git tag -l`) and a
+  GraphQL query with no mutation. It is a guard against mistakes, not a sandbox: `node -e`, `python3 -c`, a script file, a
+  file redirect and any command not on the list can still write.
+- **The guard runs only in a trusted folder.** Claude Code runs an agent file's hooks only after the workspace trust dialog
+  was accepted for the project's own folder; until then the critic runs without the guard. Start one interactive session in
+  the repo and accept the dialog before its first wave.
+- **Workers know the rule on positive controls.** Every test that asserts a rejection, refusal, quarantine or error needs a
+  positive control in the same file. Only the critic's checklist item 1 said so, and over a project's waves 1 to 6 (loops
+  2.5.1 to 2.5.8, Dec 2026) at least 6 of 24 fix items were a missing control. The same sentence is now in every
+  worker prompt that writes tests and in `producer.md`.
+- **PR paperwork is settled before the critic.** When the test-edits report shows assertions removed or changed and no
+  Test edits section, the worker goes back once before the critic starts (label `worker:<id> paperwork<round>`), to add
+  the section or restore the assertion and nothing else. The report then runs again (`test-edits:<id> r<n> paperwork`) and
+  the critic reviews that state. The CI wait started before the step is dropped, and a new one (`ci:<id> r<n> paperwork`)
+  covers the head after it. The step costs one worker call and those two relays, and no fix round; the round records
+  `paperwork: true`. If the section is still missing, the gate makes the verdict FIX as before. There is no step on a reused MERGE, on an
+  unavailable report or in the fast lane, and at most one per round. `--timings` counts it with the fix rounds.
+- **First-pass rates before and after are not the same measure.** A missing section no longer turns round 1 into a FIX, so
+  the first-pass MERGE rate rises from 2.5.11 on without a better first diff. Do not pool waves across that line for the
+  first-pass MERGE rate, and read `paperwork: true` rounds beside it.
 
 ### Wave-loop wiring (2.5.0)
 
@@ -663,6 +705,7 @@ run file for `loop-scorecard.py` to read.
 | `reviewWriter` | `"agent"` has spec-review write its file through a Haiku agent; by default (2.3.1) the session writes it with `scripts/write-review.js` |
 | `workerNotes`, `notes` | text added to worker prompts, or to every prompt |
 | `maxBuilders`, `maxChains`, `fixRounds`, `finishRounds`, `models`, `trailer` | loop knobs; defaults 2 check slots, 6 chains, 3 fix rounds, 2 finish rounds, the roles above, `Co-Authored-By: Claude <noreply@anthropic.com>` |
+| `agentTypes` | on by default (2.5.11): worker calls run as the agent type `loop-worker`, critic calls and the integration review as `loop-critic`. `false` runs generic agents, as before 2.5.11; any other value keeps it on |
 | `mainCi` | name of the CI workflow that runs the check on pushes to main; when set, the merger waits for that run instead of running the check on this machine |
 | `syncPolicy` | `always` (merge main into the branch before every merge) or `conflict` (only when GitHub reports a conflict; needs branch protection without the up-to-date rule and `mainCi`) |
 | `mergeLockStaleMin`, `mergeLockWaitMin` | the merge lock (2.5.0): minutes after which a lock whose holder cannot be shown to be alive is stale (default 30), and minutes a merge waits for a held lock before it reports `locked` (default 5, lowered to 8 when larger) |
@@ -687,8 +730,9 @@ run file for `loop-scorecard.py` to read.
 
 - `claude/workflows/wave-loop.js`: the workflow. Deterministic scheduling and gates; models decide
   only inside a task.
-- `claude/agents/`: producer, critic and merger role definitions, for use through the Agent tool
-  outside a wave (a single task, a single review).
+- `claude/agents/`: loop-worker and loop-critic, the agent types of a wave (2.5.11; `scripts/critic-bash.js` is the
+  critic's Bash guard, its rules are in `claude/lib/criticbash.js`), and the producer, critic and merger role definitions,
+  for use through the Agent tool outside a wave (a single task, a single review).
 - `claude/hookify.*.local.md`: hookify rules that block force pushes, secrets in file writes (Anthropic, GitHub and
   AWS keys, Postgres URLs with a password, Supabase `sb_secret_`/`sb_publishable_` keys, JWTs), and commits or pushes
   that name the default branch.

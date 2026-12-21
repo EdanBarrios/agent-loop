@@ -63,6 +63,11 @@
 // the block). fastLaneEligible gives the reason. A facts answer without the assumptions array counts as no facts, so the
 // critic reviews the PR. Lines read from the PR body join the task's record (result.assumptions). A critic MERGE is not
 // reused for a CI-only change when a later round added an Assumptions line that MERGE did not see.
+// v2.5.11: (A) every worker call runs as the agent type loop-worker, every critic call and the integration review as
+// loop-critic (claude/agents/); project.agentTypes false turns that off. A type the session does not know ends in an
+// escalation that names it, never in a generic agent. (B) the worker prompts carry the critic's rule on positive controls.
+// (C) a missing Test edits section sends the worker back once before the critic (worker:<id> paperwork<n>), without a fix
+// round; the round's CI wait is then the one for the head after that step, and the round records paperwork: true.
 
 export const meta = {
   name: 'wave-loop',
@@ -1102,7 +1107,7 @@ const WORKER_TYPE = AGENT_TYPES ? { agentType: 'loop-worker' } : {}
 const CRITIC_TYPE = AGENT_TYPES ? { agentType: 'loop-critic' } : {}
 
 const NAME = P.name
-const LOOP_VERSION = '2.5.10'
+const LOOP_VERSION = '2.5.11'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
