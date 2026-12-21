@@ -510,6 +510,9 @@ const changedReport = (over: Json22 = {}) =>
     assertionsChanged: 1,
     ...over,
   });
+// 2.5.11: a blocking report first sends the worker back once (tests/wave-loop-v2511.test.ts). In the gate's cases below that
+// step leaves the PR as it was, so the second report still blocks.
+const unsettled22 = (report: Json22): Record<string, Answer22> => ({ 'test-edits:9.1 r1': relayRan(report), 'worker:9.1 paperwork1': opened, 'test-edits:9.1 r1 paperwork': relayRan(report) });
 const happy22: Record<string, Answer22> = { 'worker:9.1': opened, 'critic:9.1 r1': mergeFull, 'merger:9.1': merged };
 
 describe('2.2 (a) the impact relay before the worker', () => {
@@ -678,7 +681,7 @@ describe('2.2 (b) the test-edits relay, its report in the critic prompt and its 
   it('the gate turns a MERGE into FIX when an assertion changed and the PR body has no Test edits: section', async () => {
     const { out, calls, prompts, rounds } = await run22({
       ...happy22,
-      'test-edits:9.1 r1': relayRan(changedReport()),
+      ...unsettled22(changedReport()),
       'worker:9.1 fix1': opened,
       'critic:9.1 r2': mergeFull,
       'test-edits:9.1 r2': relayRan(changedReport({ bodySection: true })),
@@ -695,16 +698,16 @@ describe('2.2 (b) the test-edits relay, its report in the critic prompt and its 
   });
 
   it('the gate counts removed assertions too, and leaves a STOP alone', async () => {
-    const removed = await run22({ ...happy22, 'test-edits:9.1 r1': relayRan(teReport({ assertionsRemoved: 2 })), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
+    const removed = await run22({ ...happy22, ...unsettled22(teReport({ assertionsRemoved: 2 })), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
     expect(removed.rounds[0].verdict).toBe('FIX');
-    const stop = await run22({ ...happy22, 'critic:9.1 r1': { ...mergeFull, verdict: 'STOP', stopSection: 'Fixed decisions' }, 'test-edits:9.1 r1': relayRan(changedReport()) });
+    const stop = await run22({ ...happy22, 'critic:9.1 r1': { ...mergeFull, verdict: 'STOP', stopSection: 'Fixed decisions' }, ...unsettled22(changedReport()) });
     expect(stop.rounds[0].verdict).toBe('STOP');
     expect(stop.calls).not.toContain('worker:9.1 fix1');
   });
 
   it('a FIX the critic already returned gets the gate item added once, after its own items', async () => {
     const own = { ...fixFull, fixItems: [{ n: 1, what: 'rename the helper', provedBy: 'the unit test', cause: 'defect' }] };
-    const r = await run22({ ...happy22, 'critic:9.1 r1': own, 'test-edits:9.1 r1': relayRan(changedReport()), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
+    const r = await run22({ ...happy22, 'critic:9.1 r1': own, ...unsettled22(changedReport()), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
     expect(r.rounds[0].fixItems.map((i: Json22) => [i.n, i.what])).toEqual([
       [1, 'rename the helper'],
       [2, 'restore the assertion or justify it under Test edits:'],

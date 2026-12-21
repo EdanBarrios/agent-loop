@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -35,6 +37,25 @@ describe('loop-scorecard.py --timings', { timeout: 120_000 }, () => {
         '',
       ].join('\n'),
     );
+  });
+
+  it('counts the paperwork step (2.5.11) with the fix rounds, not with the build', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'timings-paperwork-'));
+    try {
+      const text = readFileSync(fixture('timings-full.json'), 'utf8');
+      expect(text).toContain('"worker:1.2 fix1"');
+      for (const [suffix, row] of [
+        ['paperwork1', '| 1.2 | 12.0 | 3.0 | 0.0 | 6.0 | 5.0 | 1.0 | 4.0 | 6.0 |'],
+        ['paperwork reopen', '| 1.2 | 12.0 | 3.0 | 0.0 | 6.0 | 5.0 | 1.0 | 4.0 | 6.0 |'],
+        ['finish1', '| 1.2 | 18.0 | 3.0 | 0.0 | 6.0 | 5.0 | 1.0 | 4.0 | 0.0 |'],
+      ]) {
+        const file = join(dir, `${suffix.replace(' ', '-')}.json`);
+        writeFileSync(file, text.replaceAll('"worker:1.2 fix1"', `"worker:1.2 ${suffix}"`));
+        expect(await timings([file]), suffix).toContain(row);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('still renders an older record with durationMs only: idle time n/a', async () => {

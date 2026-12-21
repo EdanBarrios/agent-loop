@@ -372,6 +372,9 @@ describe('2.5.11 (C1) every text that names the Test edits section says which fo
     const { prompts, out } = await runWave({
       ...happy('9.1'),
       'test-edits:9.1 r1': ran(edited),
+      'worker:9.1 paperwork1': opened('9.1', 7),
+      'test-edits:9.1 r1 paperwork': ran(edited),
+      'ci:9.1 r1 paperwork': green,
       'worker:9.1 fix1': opened('9.1', 7),
       'ci:9.1 r2': green,
       'critic:9.1 r2': criticMerge,
@@ -388,5 +391,204 @@ describe('2.5.11 (C1) every text that names the Test edits section says which fo
       expect(text).not.toMatch(/line\s+(?:that\s+)?start(?:s|ing)\s+with\s+[`"]?Test edits/i);
       expect(text).toMatch(/Test edits/);
     }
+  });
+});
+
+// ---- C2. the paperwork step ----
+describe('2.5.11 (C2) a missing Test edits section goes back to the worker before the critic, without a fix round', () => {
+  const report = (over: Json = {}) => ran({ testFirstCommit: 'abc1234', files: [], assertionsRemoved: 0, assertionsChanged: 0, bodySection: false, note: null, ...over });
+  const CHANGED = { files: [{ path: 'tests/a.test.ts', removed: [], changed: [{ before: 'expect(x).toBe(3)', after: 'expect(x).toBeGreaterThan(0)' }] }], assertionsChanged: 1 };
+  const missing = report(CHANGED);
+  const justified = report({ ...CHANGED, bodySection: true });
+  const ciRed = ran({ state: 'red', failing: ['check'], logTail: 'boom', polls: 1, elapsedMs: 1 });
+  const pending = ran({ state: 'pending', failing: [], logTail: '', polls: 5, elapsedMs: 110_000 });
+  const GATE_ITEM = 'restore the assertion or justify it under Test edits:';
+  // Round 1 finds the missing section, the paperwork worker adds it, and CI is green for the new head.
+  const paperwork = (over: Record<string, Answer> = {}): Record<string, Answer> => ({
+    ...happy('9.1'),
+    'test-edits:9.1 r1': missing,
+    'worker:9.1 paperwork1': opened('9.1', 7),
+    'test-edits:9.1 r1 paperwork': justified,
+    'ci:9.1 r1 paperwork': green,
+    ...over,
+  });
+  const of = (calls: string[], ...prefixes: string[]) => calls.filter((c) => prefixes.some((x) => c.startsWith(x)));
+
+  it('the worker adds the section, the report runs again, the critic sees that one, and round 1 merges', async () => {
+    const { out, calls, prompts, opts } = await runWave(paperwork());
+    expect(of(calls, 'worker:', 'test-edits:', 'critic:', 'merger:')).toEqual(['worker:9.1', 'test-edits:9.1 r1', 'worker:9.1 paperwork1', 'test-edits:9.1 r1 paperwork', 'critic:9.1 r1', 'merger:9.1']);
+    expect(prompts['critic:9.1 r1'][0]).toContain('"bodySection":true');
+    const rounds = out.tasks['9.1'].rounds;
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0]).toMatchObject({ round: 1, verdict: 'MERGE', ci: 'green', paperwork: true, fixItems: [], testEdits: { assertionsChanged: 1, bodySection: true } });
+    expect(out.gate).toBe('PASS');
+    // It is a worker call like the others: same type, model and effort.
+    const { agentType, model, effort, phase } = opts['worker:9.1 paperwork1'][0];
+    const first = opts['worker:9.1'][0];
+    expect({ agentType, model, effort, phase }).toEqual({ agentType: 'loop-worker', model: first.model, effort: first.effort, phase: first.phase });
+  });
+
+  it('the prompt carries the report and asks for the section or the restored assertion, and for nothing else', async () => {
+    const { prompts } = await runWave(paperwork());
+    const p = prompts['worker:9.1 paperwork1'][0];
+    expect(p).toContain('#7');
+    expect(p).toContain('/tmp/sim-wt/9.1');
+    expect(p).toContain('"before":"expect(x).toBe(3)"');
+    expect(p).toContain('a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`');
+    expect(p).toMatch(/gh pr edit 7 --body-file/);
+    expect(p).toMatch(/restore the assertion/i);
+    expect(p).toMatch(/nothing else/i);
+    expect(p).toMatch(/keep the rest of (?:it|the body) as it is/i);
+    // No full check, no sync with the default branch: CI runs on the head after this step.
+    expect(p).not.toContain('npm run check');
+    expect(p).not.toContain('Sync before pushing');
+    // The control: the fix prompt has both.
+    const fixed = await runWave({ ...happy('9.1'), 'critic:9.1 r1': criticFix, 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'critic:9.1 r2': criticMerge });
+    expect(fixed.prompts['worker:9.1 fix1'][0]).toContain('npm run check');
+    expect(fixed.prompts['worker:9.1 fix1'][0]).toContain('Sync before pushing');
+  });
+
+  it('a restored assertion (counts back at zero, no section) passes too', async () => {
+    const { out, calls } = await runWave(paperwork({ 'test-edits:9.1 r1 paperwork': report() }));
+    expect(of(calls, 'worker:')).toEqual(['worker:9.1', 'worker:9.1 paperwork1']);
+    expect(out.tasks['9.1'].rounds[0]).toMatchObject({ verdict: 'MERGE', paperwork: true, testEdits: { assertionsChanged: 0, bodySection: false } });
+    expect(out.gate).toBe('PASS');
+  });
+
+  it('when the section is still missing the gate applies as before; the next round has its own single step', async () => {
+    const { out, calls } = await runWave(
+      paperwork({
+        'test-edits:9.1 r1 paperwork': missing,
+        'worker:9.1 fix1': opened('9.1', 7),
+        'ci:9.1 r2': green,
+        'test-edits:9.1 r2': missing,
+        'worker:9.1 paperwork2': opened('9.1', 7),
+        'test-edits:9.1 r2 paperwork': justified,
+        'ci:9.1 r2 paperwork': green,
+        'critic:9.1 r2': criticMerge,
+      }),
+    );
+    expect(of(calls, 'worker:', 'critic:')).toEqual(['worker:9.1', 'worker:9.1 paperwork1', 'critic:9.1 r1', 'worker:9.1 fix1', 'worker:9.1 paperwork2', 'critic:9.1 r2']);
+    const rounds = out.tasks['9.1'].rounds;
+    expect(rounds.map((r: Json) => [r.round, r.verdict, r.paperwork])).toEqual([[1, 'FIX', true], [2, 'MERGE', true]]);
+    expect(rounds[0].fixItems.map((i: Json) => i.what)).toEqual([GATE_ITEM]);
+    expect(out.gate).toBe('PASS');
+  });
+
+  describe('the CI result of the round is the one for the head after the step', () => {
+    it('red before and green after: the round merges', async () => {
+      const { out, calls } = await runWave(paperwork({ 'ci:9.1 r1': ciRed }));
+      expect(calls.indexOf('ci:9.1 r1 paperwork')).toBeGreaterThan(calls.indexOf('worker:9.1 paperwork1'));
+      expect(out.tasks['9.1'].rounds.map((r: Json) => [r.verdict, r.ci])).toEqual([['MERGE', 'green']]);
+      expect(calls).not.toContain('worker:9.1 fix1');
+    });
+
+    it('green before and red after: the round is a FIX', async () => {
+      const { out, prompts } = await runWave(paperwork({ 'ci:9.1 r1 paperwork': ciRed, 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'delta:9.1 r2': ran({ ciOnly: false }), 'test-edits:9.1 r2': justified, 'critic:9.1 r2': criticMerge }));
+      expect(out.tasks['9.1'].rounds[0].ci).toBe('red');
+      expect(prompts['worker:9.1 fix1'][0]).toContain('boom');
+      expect(out.gate).toBe('PASS');
+    });
+
+    it('the wait for the old head starts no further chunk once the step begins (control: without a step it does)', async () => {
+      const slow = (after: string[], seen: string[]) => async () => {
+        while (!after.some((l) => seen.includes(l))) await new Promise((r) => setTimeout(r, 1));
+        return pending;
+      };
+      const seen: string[] = [];
+      const note = (label: string, v: unknown) => () => {
+        seen.push(label);
+        return v;
+      };
+      const stepped = await runWave(paperwork({ 'worker:9.1 paperwork1': note('paperwork', opened('9.1', 7)), 'ci:9.1 r1': slow(['paperwork'], seen), 'ci:9.1 r1 c2': green }));
+      expect(of(stepped.calls, 'ci:')).toEqual(['ci:9.1 r1', 'ci:9.1 r1 paperwork']);
+      expect(stepped.out.gate).toBe('PASS');
+
+      const plain = await runWave({ ...happy('9.1'), 'ci:9.1 r1': pending, 'ci:9.1 r1 c2': green });
+      expect(of(plain.calls, 'ci:')).toEqual(['ci:9.1 r1', 'ci:9.1 r1 c2']);
+      expect(plain.out.gate).toBe('PASS');
+    });
+
+    it('a wait after the step that needs a second chunk keeps its own labels', async () => {
+      const { calls, out } = await runWave(paperwork({ 'ci:9.1 r1 paperwork': pending, 'ci:9.1 r1 paperwork c2': green }));
+      expect(of(calls, 'ci:')).toEqual(['ci:9.1 r1', 'ci:9.1 r1 paperwork', 'ci:9.1 r1 paperwork c2']);
+      expect(out.tasks['9.1'].rounds[0]).toMatchObject({ ci: 'green', paperwork: true });
+    });
+  });
+
+  describe('no step, and no paperwork key on the round', () => {
+    const none = (r: Awaited<ReturnType<typeof runWave>>, what: string) => {
+      expect(r.calls.filter((c) => /paperwork/.test(c)), what).toEqual([]);
+      for (const round of r.out.tasks['9.1'].rounds) expect(round, what).not.toHaveProperty('paperwork');
+    };
+
+    it('when no assertion changed, when the section is there and when the report is unavailable', async () => {
+      for (const [what, answer] of Object.entries({ zero: report(), section: justified, blocked: { status: 'blocked', exitCode: null, stdout: '', note: 'denied' }, nothing: null })) {
+        const r = await runWave({ ...happy('9.1'), 'test-edits:9.1 r1': answer });
+        none(r, what);
+        expect(r.out.gate, what).toBe('PASS');
+      }
+    });
+
+    it('on a round that reuses the MERGE of the one before, though its report still blocks', async () => {
+      const r = await runWave({
+        ...happy('9.1'),
+        'ci:9.1 r1': ciRed,
+        'test-edits:9.1 r1': justified,
+        'worker:9.1 fix1': opened('9.1', 7),
+        'ci:9.1 r2': green,
+        'delta:9.1 r2': ran({ ciOnly: true, since: SHA, head: 'cd'.repeat(20), reason: 'formatting', commits: 1, files: [] }),
+        // Answers for a step that must not run.
+        'test-edits:9.1 r2': missing,
+        'worker:9.1 paperwork2': opened('9.1', 7),
+      });
+      none(r, 'reused');
+      expect(r.out.tasks['9.1'].rounds[1]).toMatchObject({ criticSkipped: 'ci-only', verdict: 'MERGE' });
+    });
+
+    it('in the fast lane: the critic reviews the task and the gate applies, as before', async () => {
+      const facts = { status: 'ran', changedFiles: ['docs/notes/a.md'], addedText: 'x', decisions: ['D1 | keep the wording | the default | yes'], assumptions: [], testCountBeforeOut: '40\n', testCountAfterOut: '41\n' };
+      const r = await runWave(
+        { ...happy('9.1'), 'facts:9.1 r1': facts, 'test-edits:9.1 r1': missing, 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'test-edits:9.1 r2': justified, 'critic:9.1 r2': criticMerge },
+        { project: { fastLane: { enabled: true, maxPerWave: 3, testCountCommand: 'npm run -s test-count' } }, tasks: [task('9.1', { lane: 'fast', owns: 'docs/notes/' })] },
+      );
+      none(r, 'fast lane');
+      expect(r.out.tasks['9.1'].rounds[0].fixItems.map((i: Json) => i.what)).toEqual([GATE_ITEM]);
+    });
+  });
+
+  it('a second report that is not available leaves the test diff to the critic, as in any round', async () => {
+    const { out, prompts } = await runWave(paperwork({ 'test-edits:9.1 r1 paperwork': null }));
+    expect(prompts['critic:9.1 r1'][0]).toMatch(/run git diff over the test files yourself/);
+    expect(out.tasks['9.1'].rounds[0]).toMatchObject({ verdict: 'MERGE', testEdits: 'unavailable', paperwork: true });
+  });
+
+  it('a worker that is blocked or returns nothing does not park the task: the round goes on to the gate', async () => {
+    const blocked = opened('9.1', 7, { status: 'blocked', questions: ['which spec section?'] });
+    for (const [what, over] of Object.entries({ blocked: { 'worker:9.1 paperwork1': blocked }, nothing: { 'worker:9.1 paperwork1': null, 'probe:worker:9.1 paperwork1': probeOk } })) {
+      const { out, calls, logs } = await runWave(paperwork({ ...over, 'test-edits:9.1 r1 paperwork': missing, 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'test-edits:9.1 r2': justified, 'critic:9.1 r2': criticMerge }));
+      expect(calls, what).toContain('critic:9.1 r1');
+      expect(out.tasks['9.1'].rounds.map((r: Json) => r.verdict), what).toEqual(['FIX', 'MERGE']);
+      expect(out.escalations, what).toEqual([]);
+      expect(logs.some((l) => /paperwork/.test(l) && (what === 'blocked' ? /which spec section/ : /returned nothing/).test(l)), what).toBe(true);
+    }
+  });
+
+  it('the reopen round has the step too', async () => {
+    const { out, calls } = await runWave({
+      ...happy('9.1'),
+      'merger:9.1': mergeRan({ outcome: 'reverted', exit: 3 }),
+      'worker:9.1 reopen': opened('9.1', 8),
+      'ci:9.1 reopen': green,
+      'test-edits:9.1 reopen': missing,
+      'worker:9.1 paperwork reopen': opened('9.1', 8),
+      'test-edits:9.1 reopen paperwork': justified,
+      'ci:9.1 reopen paperwork': green,
+      'critic:9.1 reopen': criticMerge,
+      'merger:9.1 reopen': mergeRan(),
+    });
+    expect(of(calls, 'worker:')).toEqual(['worker:9.1', 'worker:9.1 reopen', 'worker:9.1 paperwork reopen']);
+    expect(out.tasks['9.1'].rounds.map((r: Json) => [r.round, r.paperwork])).toEqual([[1, undefined], ['reopen', true]]);
+    expect(out.gate).toBe('PASS');
   });
 });
