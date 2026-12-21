@@ -314,3 +314,51 @@ describe('2.5.11 (A) the worker settles an external fact itself', () => {
     }
   });
 });
+
+// ---- B. positive controls ----
+describe('2.5.11 (B) workers are told about positive controls in the critic\'s own words', () => {
+  const SENTENCE = 'Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input.';
+  const count = (text: string) => text.split(SENTENCE).length - 1;
+  const agentFile = (name: string) => readFileSync(join(root, 'claude', 'agents', `${name}.md`), 'utf8');
+
+  it('the worker, finish, fix, reopen and resume prompts carry the sentence of checklist item 1, once', async () => {
+    const { prompts } = await runWave(
+      {
+        'worker:9.1': opened('9.1', 7, { checkExitCode: -1 }),
+        'worker:9.1 finish1': opened('9.1', 7),
+        'ci:9.1 r1': green,
+        'critic:9.1 r1': criticFix,
+        'worker:9.1 fix1': opened('9.1', 7),
+        'ci:9.1 r2': green,
+        'critic:9.1 r2': criticMerge,
+        'merger:9.1': mergeRan({ outcome: 'reverted', exit: 3 }),
+        'worker:9.1 reopen': opened('9.1', 8),
+        'ci:9.1 reopen': green,
+        'critic:9.1 reopen': criticMerge,
+        'merger:9.1 reopen': mergeRan(),
+        'worker:9.2 resume': opened('9.2', 9),
+        'ci:9.2 r1': green,
+        'critic:9.2 r1': criticMerge,
+        'merger:9.2': mergeRan(),
+      },
+      { tasks: [task('9.1'), task('9.2', { resume: { prNumber: 9, items: ['go on'], notes: '' } })] },
+    );
+    expect(prompts['critic:9.1 r1'][0]).toMatch(/^1\. .*/m);
+    expect(/^1\. .*$/m.exec(prompts['critic:9.1 r1'][0])![0]).toContain(SENTENCE);
+    for (const l of ['worker:9.1', 'worker:9.1 finish1', 'worker:9.1 fix1', 'worker:9.1 reopen', 'worker:9.2 resume']) {
+      expect(count(prompts[l][0]), l).toBe(1);
+      expect(prompts[l][0], l).toMatch(/^Positive controls: .*checklist item 1/m);
+    }
+    // The control: a prompt that writes no test does not carry it.
+    expect(count(prompts['ci:9.1 r1'][0])).toBe(0);
+  });
+
+  it('producer.md and critic.md have the same sentence', () => {
+    expect(count(agentFile('producer'))).toBe(1);
+    expect(count(agentFile('critic'))).toBe(1);
+  });
+
+  it('the workflow writes it once: the critic\'s item and the worker\'s rule share it', () => {
+    expect(count(source)).toBe(1);
+  });
+});

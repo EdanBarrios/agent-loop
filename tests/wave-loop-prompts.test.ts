@@ -932,12 +932,15 @@ function with259(snapshot: string): string {
   return s;
 }
 
-// 2.5.11: a worker settles an external fact itself, as the loop-worker agent type has no Agent tool
-// (tests/wave-loop-v2511.test.ts). The stored snapshots are compared with that sentence replaced.
+// 2.5.11 (tests/wave-loop-v2511.test.ts): a worker settles an external fact itself, as the loop-worker agent type has no
+// Agent tool, and is told about positive controls in the words of checklist item 1. The stored snapshots are compared with
+// that sentence replaced and the one new line, after the Autonomy rule, put in.
+const CONTROLS_LINE =
+  'Positive controls: Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input. A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).';
 const WORKER_2511: Array<[string, string]> = [
   [
     'You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.',
-    'Settle an external fact yourself with WebFetch or WebSearch before you decide.',
+    `Settle an external fact yourself with WebFetch or WebSearch before you decide.\n${CONTROLS_LINE}`,
   ],
 ];
 function with2511(snapshot: string): string {
