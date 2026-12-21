@@ -144,6 +144,15 @@ describe('2.5.11 (A) scripts/critic-bash.js', { timeout: 60_000 }, () => {
     expect(hook(JSON.stringify({ tool_name: 'Bash', tool_input: {} })).code).toBe(0);
   });
 
+  it('blocks a command the parser fails on, instead of letting it run', () => {
+    // Deep enough to overflow the parser's recursion; the control is the same text at a depth it can read.
+    const nested = (depth: number) => `${'('.repeat(depth)}git status${')'.repeat(depth)}`;
+    const r = hook(bash(nested(200_000)));
+    expect(r.code).toBe(2);
+    expect(r.stderr).toMatch(/^critic-bash: blocked: [^\n]*could not be read[^\n]*\n$/);
+    expect(hook(bash(nested(20)))).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
   it('runs through the .claude/scripts link install.sh makes, from a project that is not an ES module', () => {
     const dir = mkdtempSync(join(tmpdir(), 'critic-bash-'));
     try {
@@ -557,10 +566,25 @@ describe('2.5.11 (C2) a missing Test edits section goes back to the worker befor
     });
   });
 
-  it('a second report that is not available leaves the test diff to the critic, as in any round', async () => {
-    const { out, prompts } = await runWave(paperwork({ 'test-edits:9.1 r1 paperwork': null }));
-    expect(prompts['critic:9.1 r1'][0]).toMatch(/run git diff over the test files yourself/);
-    expect(out.tasks['9.1'].rounds[0]).toMatchObject({ verdict: 'MERGE', testEdits: 'unavailable', paperwork: true });
+  it('a second report that is not available does not clear the first one: the critic reads the test diff and the gate still holds', async () => {
+    const next = { 'worker:9.1 fix1': opened('9.1', 7), 'ci:9.1 r2': green, 'test-edits:9.1 r2': justified, 'critic:9.1 r2': criticMerge };
+    for (const [what, answer] of Object.entries({ nothing: null, blocked: { status: 'blocked', exitCode: null, stdout: '', note: 'denied' } })) {
+      const { out, prompts, logs } = await runWave(paperwork({ ...next, 'test-edits:9.1 r1 paperwork': answer }));
+      expect(prompts['critic:9.1 r1'][0], what).toMatch(/run git diff over the test files yourself/);
+      const rounds = out.tasks['9.1'].rounds;
+      expect(rounds.map((r: Json) => r.verdict), what).toEqual(['FIX', 'MERGE']);
+      expect(rounds[0], what).toMatchObject({ testEdits: 'unavailable', paperwork: true });
+      expect(rounds[0].fixItems.map((i: Json) => i.what), what).toEqual([GATE_ITEM]);
+      // The fix worker may have added the section already, so the item says which report it rests on.
+      expect(rounds[0].fixItems[0].provedBy, what).toContain('before the paperwork step');
+      expect(logs.some((l) => /the report before the paperwork step still counts/.test(l)), what).toBe(true);
+      expect(out.gate, what).toBe('PASS');
+    }
+    // The controls: a second report that is there decides alone, and its item does not name the earlier one.
+    const cleared = await runWave(paperwork());
+    expect(cleared.out.tasks['9.1'].rounds.map((r: Json) => r.verdict)).toEqual(['MERGE']);
+    const still = await runWave(paperwork({ ...next, 'test-edits:9.1 r1 paperwork': missing }));
+    expect(still.out.tasks['9.1'].rounds[0].fixItems[0].provedBy).not.toContain('before the paperwork step');
   });
 
   it('a worker that is blocked or returns nothing does not park the task: the round goes on to the gate', async () => {
