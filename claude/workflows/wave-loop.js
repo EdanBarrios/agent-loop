@@ -1401,7 +1401,9 @@ const POSITIVE_CONTROL = 'Every test that asserts a rejection, refusal, quaranti
 const CONTROLS_RULE = `Positive controls: ${POSITIVE_CONTROL} A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).`
 
 // v2.4: the worker's own test list and the Test edits: section the workflow's test-edits gate reads in the PR body.
-const TEST_EDITS_RULE = 'Test edits: if you remove or change an assertion in a test file after your test-first commit, add a line that starts with `Test edits:` to the PR body, then one line per removed or changed assertion (the file, the old and the new assertion, and why the change is right). The critic treats an unjustified removal or change as a FIX item, and the workflow blocks the merge when the PR body has no such line. Leave the section out when you edited no assertion.'
+// v2.5.11: scripts/test-edits.js reads any of these forms as the section.
+const TEST_EDITS_FORMS = 'a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`'
+const TEST_EDITS_RULE = `Test edits: if you remove or change an assertion in a test file after your test-first commit, add a \`Test edits:\` section to the PR body (${TEST_EDITS_FORMS}), with one line per removed or changed assertion (the file, the old and the new assertion, and why the change is right). The critic treats an unjustified removal or change as a FIX item, and the workflow blocks the merge when the PR body has no such section. Leave the section out when you edited no assertion.`
 const IMPACT_LIST_MAX = 40
 
 function impactSection(t, tests) {
@@ -1535,7 +1537,7 @@ function testEditsText(report) {
   if (report === 'unavailable') {
     return `${TEST_EDITS_HEAD}: the report is not available (its relay failed): run git diff over the test files yourself, from the first commit of the PR that adds or changes a test file to the PR head, and apply checklist item 3 to what you find.`
   }
-  return `${TEST_EDITS_HEAD} (scripts/test-edits.js, run by the workflow: assertionsRemoved and assertionsChanged count the assertion lines of test files removed or changed since the first commit of the PR that touched a test; bodySection is true when the PR body has a line starting with \`Test edits:\`):
+  return `${TEST_EDITS_HEAD} (scripts/test-edits.js, run by the workflow: assertionsRemoved and assertionsChanged count the assertion lines of test files removed or changed since the first commit of the PR that touched a test; bodySection is true when the PR body has a Test edits section: ${TEST_EDITS_FORMS}):
 ${JSON.stringify(report)}`
 }
 
@@ -1999,7 +2001,7 @@ async function testEditsReport(t, w, tag, ph) {
   }
   return unavailable('the script printed no JSON line twice')
 }
-// True when assertions were removed or changed after the test-first commit and the PR body has no Test edits: line.
+// True when assertions were removed or changed after the test-first commit and the PR body has no Test edits section.
 function testEditsBlocks(report) {
   return !!report && typeof report === 'object' && report.bodySection !== true && report.assertionsRemoved + report.assertionsChanged > 0
 }
@@ -2011,7 +2013,7 @@ function gateTestEdits(t, critic, report) {
   const item = {
     n,
     what: TEST_EDITS_ITEM,
-    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no line starting with "Test edits:" (justify each one there, one line per assertion, with gh pr edit, or restore it)`,
+    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no Test edits section (${TEST_EDITS_FORMS}): justify each one there, one line per assertion, with gh pr edit, or restore it`,
     cause: 'defect',
   }
   if (critic.verdict === 'MERGE') log(`${t.id}: critic said MERGE but ${report.assertionsRemoved + report.assertionsChanged} assertion(s) were removed or changed with no Test edits: section; turned into FIX`)

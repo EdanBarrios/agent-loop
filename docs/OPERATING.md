@@ -502,7 +502,9 @@ on its own, and a compound command goes to the auto-mode classifier). Each scrip
   It prints `{ testFirstCommit, files, assertionsRemoved, assertionsChanged, bodySection, note }`: the assertion lines
   of test files that the branch removed or changed after its test-first commit (the first non-merge commit that adds or
   changes a test file), leaving out lines the branch took from the base branch through merges, and whether the PR body has a
-  line starting with `Test edits:`. The critic prompt carries the report under "Test edits after the test-first commit",
+  Test edits section: a line `Test edits:`, a heading `## Test edits` (any level, colon optional) or a bold
+  `**Test edits:**`, in any case (2.5.11; before, only a line that began with exactly `Test edits:`). A mention inside a
+  sentence does not count. The critic prompt carries the report under "Test edits after the test-first commit",
   and checklist item 3 fails an assertion removed or changed unless that section justifies each one and the
   justification holds. The gate does not depend on the critic: `assertionsRemoved + assertionsChanged > 0` with
   `bodySection` false makes the verdict FIX whatever the critic said (cause `defect`, item "restore the assertion or
