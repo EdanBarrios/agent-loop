@@ -1094,6 +1094,13 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 // model (2.5.5).
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
+// v2.5.11: the agent types of a wave (claude/agents/loop-worker.md, loop-critic.md): the tools each role has, and the guard on
+// the critic's Bash. Every worker call passes the first, every critic call and the integration review the second; model and
+// effort still come from MODELS. project.agentTypes false passes none, so they run as generic agents, as before 2.5.11.
+const AGENT_TYPES = P.agentTypes !== false
+const WORKER_TYPE = AGENT_TYPES ? { agentType: 'loop-worker' } : {}
+const CRITIC_TYPE = AGENT_TYPES ? { agentType: 'loop-critic' } : {}
+
 const NAME = P.name
 const LOOP_VERSION = '2.5.10'
 const REPO = P.repo
@@ -1249,7 +1256,7 @@ Write each decision in the PR body under \`Decisions:\`, one line per decision, 
 Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under \`Assumptions:\` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return exactly the PR body's Assumptions: lines, all of them, in the assumptions array of your structured result (empty when there are none): the wave's list of assumptions for the human is built from that array, not from the PR body. On a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; changes a fixed decision or invariant; or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible.
 When you stop and ask, name the envelope rule the choice fell outside (reversible, cost, invariant or fixed decision, or the human-only category) in each question, and why no cautious way forward exists, so the escalation says why a human is needed.
 A decision the critic has already failed once, whose replacement also fails, is not decided a third time: stop (status blocked) and ask, naming the decision id and that it failed twice.
-You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.`
+Settle an external fact yourself with WebFetch or WebSearch before you decide.`
 
 const WORKER_SCHEMA = {
   type: 'object',
@@ -1600,12 +1607,37 @@ function isFarOutLimit(e) {
   const c = classifyFailure(e, null)
   return c.kind === 'usage_limit' && c.farOut
 }
-// Every agent call except the critic's goes through here: a far-out usage limit is classified before any other handling.
-async function ask(prompt, opts) {
+// v2.5.11: an agent type the session does not know (it started in another directory, or before the loop was linked) must not
+// end in a generic agent, or in an escalation that does not say so. Every call that passes agentType goes through startAgent,
+// which marks such an error; the task (or the integration review) then escalates with the type and the runtime's own words.
+// The match is loose, because the runtime's wording is not documented: the message is about an agent type (or names this one)
+// and says it is not there. It comes before the usage-limit check, since the message can list other agents by name.
+const NOT_THERE = /not found|unknown|unrecogni[sz]ed|unavailable|no (?:such )?agent|(?:not|n't) (?:a )?(?:known|available|registered|recogni[sz]ed|defined|loaded|exist|valid)|invalid (?:sub)?agent/i
+function isUnknownAgentType(e, agentType) {
+  if (!agentType) return false
+  const text = e && typeof e === 'object' && typeof e.message === 'string' ? e.message : String(e == null ? '' : e)
+  return (/agent[ _-]?type/i.test(text) || text.includes(agentType)) && NOT_THERE.test(text)
+}
+async function startAgent(prompt, opts) {
   try {
     return await agent(prompt, opts)
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (!isUnknownAgentType(e, opts.agentType)) throw e
+    const err = new Error(`agent type "${opts.agentType}" is not known in this session`)
+    err.unknownAgentType = String(e && e.message ? e.message : e)
+    throw err
+  }
+}
+function escalateUnknownType(id, e) {
+  escalate(id, e.message, `The runtime said: ${e.unknownAgentType}. No generic agent ran in its place. Agent types are read from .claude/agents of the directory the session started in: start a new session in ${REPO} (run the loop's install.sh for it first if .claude/agents there has no such file), then relaunch the wave; it re-runs parked tasks. Or set project.agentTypes to false to run the wave on generic agents.`, 'other')
+}
+
+// Every agent call except the critic's goes through here: a far-out usage limit is classified before any other handling.
+async function ask(prompt, opts) {
+  try {
+    return await startAgent(prompt, opts)
+  } catch (e) {
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (isFarOutLimit(e)) throw pauseWave(resetTextOf(e), `${opts.label} failed`)
     throw e
   }
@@ -1662,11 +1694,11 @@ function reviewedBy(r, m) {
 // limit (2.5.7). where 'retry' follows a usage-limit error, so its null pause is one.
 async function criticOnFallback(prompt, opts, label, where) {
   try {
-    const r = await agent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
+    const r = await startAgent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
     if (r === null || r === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model', where === 'fallback')
     return reviewedBy(r, CRITIC_FALLBACK)
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (!isUsageLimit(e)) throw e
     const p = criticFallbackFailed(e, where)
     if (p) throw p
@@ -1676,10 +1708,10 @@ async function criticOnFallback(prompt, opts, label, where) {
 // One call on `used`: { r } with its answer (null when it returned nothing), or { limit: true } on a usage-limit error.
 async function criticTry(prompt, opts, label, used) {
   try {
-    const r = await agent(prompt, { ...opts, label, model: used.model, effort: used.effort })
+    const r = await startAgent(prompt, { ...opts, label, model: used.model, effort: used.effort })
     return { r: r === undefined ? null : r }
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (!isUsageLimit(e)) throw e
     if (used.model === CRITIC_FALLBACK.model) {
       const p = criticFallbackFailed(e, 'call')
@@ -1871,10 +1903,10 @@ function addTiming(id, key, ms) {
   o[key] = (o[key] || 0) + ms
 }
 
-// Every worker call goes through here: the worker's own timing of its local check (localCheckMs, an integer it measured
+// Every worker call goes through here, as a loop-worker (2.5.11): the worker's own timing of its local check (localCheckMs, an integer it measured
 // with date +%s) is copied into timings[taskId], summed over rounds. slotWaitMs has no source (slot.sh reports no wait).
 async function callWorker(t, prompt, opts) {
-  const w = await ask(prompt, opts)
+  const w = await ask(prompt, { ...opts, ...WORKER_TYPE })
   if (!w) await probeAfterNull(opts.label)
   if (w && Number.isInteger(w.localCheckMs) && w.localCheckMs >= 0) addTiming(t.id, 'localCheckMs', w.localCheckMs)
   return w
@@ -2134,7 +2166,7 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   // The critic (with its completeness check), then the high-findings route. An empty checklist is recorded, not retried.
   const criticCall = async () => {
     const prompt = criticPrompt(t, w, tag, testEdits)
-    const opts = { label: `critic:${t.id} ${roundLabel(tag)}`, phase: ph.review, schema: CRITIC_SCHEMA }
+    const opts = { label: `critic:${t.id} ${roundLabel(tag)}`, phase: ph.review, schema: CRITIC_SCHEMA, ...CRITIC_TYPE }
     const c = await completeChecklist(t, tag, prompt, opts, await callCritic(prompt, opts))
     if (c && (!Array.isArray(c.checklist) || c.checklist.length === 0)) {
       checklistEmpty = true
@@ -2929,7 +2961,8 @@ while (true) {
           return
         }
         setTaskState(t.id, 'parked')
-        escalate(t.id, 'task chain threw', 'See the workflow transcript.', 'other')
+        if (err && err.unknownAgentType) escalateUnknownType(t.id, err)
+        else escalate(t.id, 'task chain threw', 'See the workflow transcript.', 'other')
       },
     )
     running.set(t.id, p)
@@ -2962,9 +2995,14 @@ if (TAIL) {
       tail = await runTask(TAIL, { build: 'Tail', review: 'Tail', merge: 'Tail' })
       setTaskState(TAIL.id, tail.merged ? 'merged' : 'parked')
     } catch (e) {
-      if (!(e && e.wavePaused)) throw e
-      setTaskState(TAIL.id, 'paused')
-      pauseInfo.failed.push(TAIL.id)
+      if (!(e && (e.wavePaused || e.unknownAgentType))) throw e
+      if (e.wavePaused) {
+        setTaskState(TAIL.id, 'paused')
+        pauseInfo.failed.push(TAIL.id)
+      } else {
+        setTaskState(TAIL.id, 'parked')
+        escalateUnknownType(TAIL.id, e)
+      }
     }
   } else {
     results[TAIL.id] = { task: TAIL.id, title: TAIL.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
@@ -3046,7 +3084,7 @@ async function integrationReview(merged) {
   if (!waveBase) return { ran: false, baseSha: null, findings: [], summary: '', skipped: MERGER_AGENT ? 'no wave base sha (project.merger is agent, so no preflight ran)' : 'no wave base sha (the preflight dry run reported none)' }
   phase('Integration')
   try {
-    const r = await agent(integrationPrompt(waveBase, merged), { label: 'integration:wave', phase: 'Integration', schema: INTEGRATION_SCHEMA, model: criticModel.model, effort: criticModel.effort })
+    const r = await startAgent(integrationPrompt(waveBase, merged), { label: 'integration:wave', phase: 'Integration', schema: INTEGRATION_SCHEMA, ...CRITIC_TYPE, model: criticModel.model, effort: criticModel.effort })
     if (!r) return { ran: false, baseSha: waveBase, findings: [], summary: '', error: 'the integration agent returned nothing' }
     const findings = (Array.isArray(r.findings) ? r.findings : [])
       .filter((f) => f && SEVERITIES_FOUND.includes(f.severity) && typeof f.what === 'string' && f.what.trim())
@@ -3055,6 +3093,7 @@ async function integrationReview(merged) {
     log(`Wave ${WAVE} integration review: ${findings.length} finding${findings.length === 1 ? '' : 's'} (${high} high); ${INTEGRATION_GATE === 'off' ? 'the gate does not change' : `the gate fails on ${INTEGRATION_GATE === 'high' ? 'a high finding' : 'a high or medium finding'}`}`)
     return { ran: true, baseSha: waveBase, findings, summary: typeof r.summary === 'string' ? r.summary : '' }
   } catch (e) {
+    if (e && e.unknownAgentType) escalateUnknownType('integration', e)
     return { ran: false, baseSha: waveBase, findings: [], summary: '', error: String(e && e.message ? e.message : e) }
   }
 }
