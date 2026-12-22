@@ -403,8 +403,10 @@ The three open questions of 2.5.9, as the maintainer decided them.
   (cause `other`) with the runtime's own message, and the question says to start a new session in the project repo and
   relaunch. No generic agent runs in its place. An unknown type in the integration review escalates the same way, whatever
   `integrationGate` says. The check looks for the runtime's own words, `agent type 'loop-worker' not found` (seen in Claude
-  Code 2.1.355; they are not documented). If a later version words it differently, the task still stops, but escalates as
-  `task chain threw` with that message, and an integration review only records it as its error.
+  Code 2.1.355; they are not documented). If a later version words it differently, it is handled like any other agent
+  error: a task escalates as `task chain threw`, with the message only in the workflow transcript, and an integration
+  review records it as its error. A critic call whose message also reads as a usage limit moves to the fallback model, and
+  the task then escalates as `critic agent returned nothing`.
 - **The critic's Bash passes a guard.** `loop-critic.md` runs `scripts/critic-bash.js` as a PreToolUse hook before each of
   its Bash calls, from `.claude/scripts`. It refuses, with a one-line reason, the commands that change something: `git`
   add, am, apply, checkout, cherry-pick, clean, commit, merge, mv, pull, push, rebase, reset, restore, revert, rm, stash,
@@ -414,13 +416,14 @@ The three open questions of 2.5.9, as the maintainer decided them.
   passes, and so do the listing forms and dry runs (`git stash list`, `git tag -l`, `git clean -n`, `git apply --check`)
   and a GraphQL query with no mutation. A command its parser fails on is refused. It is a guard against mistakes, not a sandbox: `node -e`, `python3 -c`, a script file, a
   file redirect and any command not on the list can still write.
-- **The guard runs only in a trusted folder.** Claude Code runs an agent file's hooks only after the workspace trust dialog
-  was accepted for the project's own folder; until then the critic runs without the guard, and only the debug log says so
-  (`Skipping frontmatter hooks for agent 'loop-critic'`). Trust in a parent folder is not enough, and a worktree goes by its
-  main checkout. Start one interactive session in the repo and accept the dialog before its first wave. In a trusted folder
-  the guard was seen to block a workflow's critic (Claude Code 2.1.355). Claude Code also runs the command when the hook cannot start or
-  takes longer than its 10 seconds, so on a machine where new processes stall the critic is unguarded too, and waits those
-  10 seconds for each command. A project whose `loopScripts` points elsewhere needs the `.claude/scripts` link as well.
+- **The guard runs only in a trusted folder.** Claude Code runs an agent file's hooks only after the workspace trust
+  dialog was accepted for the project's own folder; until then the critic runs without the guard, and only the debug log
+  says so (`Skipping frontmatter hooks for agent 'loop-critic'`). Trust in a parent folder is not enough, and a worktree
+  goes by its main checkout. Start one interactive session in the repo and accept the dialog before its first wave. In a
+  trusted folder the guard was seen to block a workflow's critic (Claude Code 2.1.355). Claude Code also runs the
+  command when the hook cannot start or takes longer than its 10 seconds, so on a machine where new processes stall the
+  critic is unguarded too, and waits those 10 seconds for each command. A project whose `loopScripts` points elsewhere
+  needs the `.claude/scripts` link as well.
 - **Workers know the rule on positive controls.** Every test that asserts a rejection, refusal, quarantine or error needs a
   positive control in the same file. Only the critic's checklist item 1 said so, and over a project's waves 1 to 6 (loops
   2.5.1 to 2.5.8, Dec 2026) at least 6 of 24 fix items were a missing control. The same sentence is now in every
