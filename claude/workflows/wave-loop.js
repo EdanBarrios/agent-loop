@@ -63,6 +63,11 @@
 // the block). fastLaneEligible gives the reason. A facts answer without the assumptions array counts as no facts, so the
 // critic reviews the PR. Lines read from the PR body join the task's record (result.assumptions). A critic MERGE is not
 // reused for a CI-only change when a later round added an Assumptions line that MERGE did not see.
+// v2.5.11: (A) every worker call runs as the agent type loop-worker, every critic call and the integration review as
+// loop-critic (claude/agents/); project.agentTypes false turns that off. A type the session does not know ends in an
+// escalation that names it, never in a generic agent. (B) the worker prompts carry the critic's rule on positive controls.
+// (C) a missing Test edits section sends the worker back once before the critic (worker:<id> paperwork<n>), without a fix
+// round; the round's CI wait is then the one for the head after that step, and the round records paperwork: true.
 
 export const meta = {
   name: 'wave-loop',
@@ -1094,8 +1099,15 @@ const REALITY_MODEL = { model: 'claude-haiku-5-5', effort: 'low', ...((P.models 
 // model (2.5.5).
 const CRITIC_FALLBACK = { model: 'claude-opus-5-5', effort: 'high' }
 
+// v2.5.11: the agent types of a wave (claude/agents/loop-worker.md, loop-critic.md): the tools each role has, and the guard on
+// the critic's Bash. Every worker call passes the first, every critic call and the integration review the second; model and
+// effort still come from MODELS. project.agentTypes false passes none, so they run as generic agents, as before 2.5.11.
+const AGENT_TYPES = P.agentTypes !== false
+const WORKER_TYPE = AGENT_TYPES ? { agentType: 'loop-worker' } : {}
+const CRITIC_TYPE = AGENT_TYPES ? { agentType: 'loop-critic' } : {}
+
 const NAME = P.name
-const LOOP_VERSION = '2.5.10'
+const LOOP_VERSION = '2.5.11'
 const REPO = P.repo
 const WT = P.worktrees
 const SPEC = P.spec
@@ -1249,7 +1261,7 @@ Write each decision in the PR body under \`Decisions:\`, one line per decision, 
 Cautious way forward: when a choice falls outside the envelope, first look for a choice that is itself inside the envelope and leaves the human-only matter undecided, such as a clearly marked placeholder for legal or privacy wording, keeping a fixed decision or invariant as it stands, or leaving a live data source, account, secret or spend switched off. If one exists, take it, keep working, and record it in the PR body under \`Assumptions:\` (its own block after the Decisions block, with a blank line between them; not under Decisions), one line per assumption, exactly as: id | question for the human | cautious choice taken | how to change it later (id is a short label such as A1; no "|" inside a field). Return exactly the PR body's Assumptions: lines, all of them, in the assumptions array of your structured result (empty when there are none): the wave's list of assumptions for the human is built from that array, not from the PR body. On a later round, add new lines to that block as for Decisions. Stop (status blocked) only when no such choice exists: every way forward spends money or raises a cap; creates, rotates or shares a secret; touches accounts, quotas or vendor plans; takes an irreversible step; enables a live third-party data source; changes a fixed decision or invariant; or decides any extra human-only category the spec names, or legal or privacy wording where no clearly marked placeholder is possible.
 When you stop and ask, name the envelope rule the choice fell outside (reversible, cost, invariant or fixed decision, or the human-only category) in each question, and why no cautious way forward exists, so the escalation says why a human is needed.
 A decision the critic has already failed once, whose replacement also fails, is not decided a third time: stop (status blocked) and ask, naming the decision id and that it failed twice.
-You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.`
+Settle an external fact yourself with WebFetch or WebSearch before you decide.`
 
 const WORKER_SCHEMA = {
   type: 'object',
@@ -1387,8 +1399,16 @@ function wtPath(t) {
   return `${WT}/${t.id}`
 }
 
+// v2.5.11: the rule on positive controls, in one sentence that the critic's checklist item 1 and the worker prompts share.
+// Over a project's waves 1 to 6 (loops 2.5.1 to 2.5.8, Dec 2026) at least 6 of 24 fix items were a missing control, which
+// only the critic was told about.
+const POSITIVE_CONTROL = 'Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input.'
+const CONTROLS_RULE = `Positive controls: ${POSITIVE_CONTROL} A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).`
+
 // v2.4: the worker's own test list and the Test edits: section the workflow's test-edits gate reads in the PR body.
-const TEST_EDITS_RULE = 'Test edits: if you remove or change an assertion in a test file after your test-first commit, add a line that starts with `Test edits:` to the PR body, then one line per removed or changed assertion (the file, the old and the new assertion, and why the change is right). The critic treats an unjustified removal or change as a FIX item, and the workflow blocks the merge when the PR body has no such line. Leave the section out when you edited no assertion.'
+// v2.5.11: scripts/test-edits.js reads any of these forms as the section.
+const TEST_EDITS_FORMS = 'a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`'
+const TEST_EDITS_RULE = `Test edits: if you remove or change an assertion in a test file after your test-first commit, add a \`Test edits:\` section to the PR body (${TEST_EDITS_FORMS}), with one line per removed or changed assertion (the file, the old and the new assertion, and why the change is right). The critic treats an unjustified removal or change as a FIX item, and the workflow blocks the merge when the PR body has no such section. Leave the section out when you edited no assertion.`
 const IMPACT_LIST_MAX = 40
 
 function impactSection(t, tests) {
@@ -1410,6 +1430,7 @@ You own only: ${t.owns}. ${OWN_RULE}
 Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 ${impactBlock ? `\n${impactBlock}\n` : ''}
 Worktree: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} -b ${t.branch} origin/main. Then work ONLY inside ${wtPath(t)} (cd there; run ${INSTALL_CMD} there first). Never run git checkout in ${REPO}.
 Order: (1) write the acceptance test exactly as specified and commit it first, confirming it fails for the right reason before the implementation exists; (2) implement; (3) ${
@@ -1429,6 +1450,7 @@ Task text: ${t.text}
 You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 Your PR: #${prev.prNumber} ${prev.prUrl || ''} on branch ${prev.branch}. Your worktree is ${prev.worktree || wtPath(t)}; cd there and git pull --ff-only. If the worktree is missing, recreate it: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} ${t.branch}.
 The critic returned FIX with these numbered items; fix every one and nothing else:
 ${items}
@@ -1438,6 +1460,23 @@ ${
       ? `Run the quick check once after the fixes. ${QUICK_RULE} ${CHECK_WAIT} Commit in small steps.`
       : `Run ${CHECK_CMD} once after the fixes (up to 15 minutes including the slot wait; maximum Bash timeout, and if the tool moves it to the background wait for its notification; ${CHECK_WAIT}), commit in small steps.`
   } ${SYNC_STEP} Add a PR comment (gh pr comment) listing each fix item and the check output tail. Do not merge. Return the structured result with the same prNumber, branch and worktree.`
+}
+
+// v2.5.11: the paperwork step before the critic (see paperworkStep). It asks for the Test edits section or the restored
+// assertions and nothing else: no full check and no sync, since CI runs on the head after it.
+function paperworkPrompt(t, w, report) {
+  const n = w.prNumber
+  return `You are a worker on the ${NAME} repository on task ${t.id}: ${t.title}, paperwork before the review. ${COMMON_RULES}
+Task text: ${t.text}
+You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
+${WORKER_NOTES}
+Your PR: #${n} ${w.prUrl || ''} on branch ${w.branch}. Your worktree is ${w.worktree || wtPath(t)}; cd there and git pull --ff-only. If the worktree is missing, recreate it: cd ${REPO} && git fetch origin && git worktree add ${w.worktree || wtPath(t)} ${w.branch}.
+The PR removes or changes assertions of test files after its test-first commit, and its body has no Test edits section (${TEST_EDITS_FORMS}). The report of scripts/test-edits.js (the counts are exact, a long list is cut; git diff ${report.testFirstCommit || '<test-first commit>'}..HEAD over the test files shows all of it):
+${JSON.stringify(report)}
+Settle every one of these assertions in one of two ways, and do nothing else:
+(a) The change is right: give it one line in a \`Test edits:\` section of the PR body, with the file, the old and the new assertion, and why the change is right. Read the body first (gh pr view ${n} --json body -q .body), keep the rest of it as it is, and write it back with gh pr edit ${n} --body-file <file>.
+(b) The change is not right: restore the assertion, run that test file, then commit and push with a plain git push. If the restored assertion fails, do not change the code in this step: put the edit back, and say in its line of the section that the change is not justified and what fails.
+The critic reviews the PR next and checks every line of the section, so do not justify a change you cannot defend. Do not edit any other file or part of the PR, do not run the full check (CI runs it) and do not merge. Return the structured result with the same prNumber, branch and worktree; checkCommand and checkExitCode are those of the test file you ran, or "none" and 0; decisions, assumptions and questions are empty unless this step added one.`
 }
 
 // A worker that returns before its check has finished (checkExitCode -1) is sent back to finish it, at most
@@ -1456,6 +1495,7 @@ Task text: ${t.text}
 You own only: ${t.owns}. ${OWN_RULE} Task notes: ${t.notes || 'none'}
 ${WORKER_NOTES}
 ${AUTONOMY}
+${CONTROLS_RULE}
 The previous worker on this task returned before ${LOCAL_CHECK_NAME} had finished, so nothing has been reviewed. Branch ${prev.branch || t.branch}, worktree ${prev.worktree || wtPath(t)}; cd there (if the worktree is missing: cd ${REPO} && git fetch origin && git worktree add ${wtPath(t)} ${t.branch}). ${pr}
 Its open questions were: ${(prev.questions || []).join('; ') || 'none'}. Answer each by taking the conventional default and listing it under Decisions, unless two readings of the spec would lead to materially different work.
 Steps: (1) make sure every change is committed; (2) ${
@@ -1483,7 +1523,7 @@ const SECURITY_ITEM = `Security, when the task's owned paths or its diff touch t
 
 function criticItems() {
   return [
-    `The acceptance test exists and its commit precedes the implementation commits. Verify "fails on main" by checking that the paths or behaviour the test exercises do not exist at the PR's merge-base (git cat-file -e origin/main:<path>, or reasoning from the diff). Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input. A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist (a 50-case mutation test in another project passed this way); a missing control fails this item.`,
+    `The acceptance test exists and its commit precedes the implementation commits. Verify "fails on main" by checking that the paths or behaviour the test exercises do not exist at the PR's merge-base (git cat-file -e origin/main:<path>, or reasoning from the diff). ${POSITIVE_CONTROL} A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist (a 50-case mutation test in another project passed this way); a missing control fails this item.`,
     `Only owned paths changed (plus ${SIDE_FILES_SHORT} and merge commits from origin/main), apart from the files listed under "${OUTSIDE_EDITS}" in the PR body when the project's rules (in its read-first files) allow such edits. Check each listed edit: it is mechanical (it only follows the task's own change, such as a renamed key or call, a new required argument, an updated expected string or a regenerated block), it is within the project's limit, and it removes or weakens no assertion (no deleted or loosened expect, no deleted test case, no widened tolerance). A listed edit that fails any of these, or any other changed file outside the owned paths, fails this item.`,
     `No test touches the network or a paid API; no .skip, .only, or disabled test, and no lowered test count. Also: an assertion removed or changed after the test-first commit is a FIX item unless the PR body's \`Test edits:\` section justifies each one and the justification holds (the workflow's report is under "Test edits after the test-first commit" below).`,
     `No street address, real person, secret${FORBIDDEN ? ' or project-confidential string' : ''} anywhere in the diff.`,
@@ -1519,7 +1559,7 @@ function testEditsText(report) {
   if (report === 'unavailable') {
     return `${TEST_EDITS_HEAD}: the report is not available (its relay failed): run git diff over the test files yourself, from the first commit of the PR that adds or changes a test file to the PR head, and apply checklist item 3 to what you find.`
   }
-  return `${TEST_EDITS_HEAD} (scripts/test-edits.js, run by the workflow: assertionsRemoved and assertionsChanged count the assertion lines of test files removed or changed since the first commit of the PR that touched a test; bodySection is true when the PR body has a line starting with \`Test edits:\`):
+  return `${TEST_EDITS_HEAD} (scripts/test-edits.js, run by the workflow: assertionsRemoved and assertionsChanged count the assertion lines of test files removed or changed since the first commit of the PR that touched a test; bodySection is true when the PR body has a Test edits section: ${TEST_EDITS_FORMS}):
 ${JSON.stringify(report)}`
 }
 
@@ -1600,12 +1640,38 @@ function isFarOutLimit(e) {
   const c = classifyFailure(e, null)
   return c.kind === 'usage_limit' && c.farOut
 }
-// Every agent call except the critic's goes through here: a far-out usage limit is classified before any other handling.
-async function ask(prompt, opts) {
+// v2.5.11: an agent type the session does not know (it started in another directory, or before the loop was linked) must not
+// end in a generic agent, or in an escalation that does not say so. Every call that passes agentType goes through startAgent,
+// which marks such an error; the task (or the integration review) then escalates with the type and the runtime's own words.
+// The runtime says (seen in Claude Code 2.1.355): agent({agentType}): agent type 'x' not found. Available agents: a, b
+// Only that phrase with this call's own type counts, so a usage-limit or other error that names the type keeps its own
+// handling. It comes before the usage-limit check, since the message lists the other agents by name.
+function isUnknownAgentType(e, agentType) {
+  if (!agentType) return false
+  const text = e && typeof e === 'object' && typeof e.message === 'string' ? e.message : String(e == null ? '' : e)
+  const said = /agent type ['"`]([^'"`]+)['"`] not found/i.exec(text)
+  return said !== null && said[1] === agentType
+}
+async function startAgent(prompt, opts) {
   try {
     return await agent(prompt, opts)
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (!isUnknownAgentType(e, opts.agentType)) throw e
+    const err = new Error(`agent type "${opts.agentType}" is not known in this session`)
+    err.unknownAgentType = String(e && e.message ? e.message : e)
+    throw err
+  }
+}
+function escalateUnknownType(id, e) {
+  escalate(id, e.message, `The runtime said: ${e.unknownAgentType}. No generic agent ran in its place. Agent types are read from .claude/agents of the directory the session started in: start a new session in ${REPO} (run the loop's install.sh for it first if .claude/agents there has no such file), then relaunch the wave; it re-runs parked tasks. Or set project.agentTypes to false to run the wave on generic agents.`, 'other')
+}
+
+// Every agent call except the critic's goes through here: a far-out usage limit is classified before any other handling.
+async function ask(prompt, opts) {
+  try {
+    return await startAgent(prompt, opts)
+  } catch (e) {
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (isFarOutLimit(e)) throw pauseWave(resetTextOf(e), `${opts.label} failed`)
     throw e
   }
@@ -1662,11 +1728,11 @@ function reviewedBy(r, m) {
 // limit (2.5.7). where 'retry' follows a usage-limit error, so its null pause is one.
 async function criticOnFallback(prompt, opts, label, where) {
   try {
-    const r = await agent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
+    const r = await startAgent(prompt, { ...opts, label, model: CRITIC_FALLBACK.model, effort: CRITIC_FALLBACK.effort })
     if (r === null || r === undefined) throw pauseWave(null, 'the critic returned nothing on the fallback model', where === 'fallback')
     return reviewedBy(r, CRITIC_FALLBACK)
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (!isUsageLimit(e)) throw e
     const p = criticFallbackFailed(e, where)
     if (p) throw p
@@ -1676,10 +1742,10 @@ async function criticOnFallback(prompt, opts, label, where) {
 // One call on `used`: { r } with its answer (null when it returned nothing), or { limit: true } on a usage-limit error.
 async function criticTry(prompt, opts, label, used) {
   try {
-    const r = await agent(prompt, { ...opts, label, model: used.model, effort: used.effort })
+    const r = await startAgent(prompt, { ...opts, label, model: used.model, effort: used.effort })
     return { r: r === undefined ? null : r }
   } catch (e) {
-    if (e && e.wavePaused) throw e
+    if (e && (e.wavePaused || e.unknownAgentType)) throw e
     if (!isUsageLimit(e)) throw e
     if (used.model === CRITIC_FALLBACK.model) {
       const p = criticFallbackFailed(e, 'call')
@@ -1871,10 +1937,10 @@ function addTiming(id, key, ms) {
   o[key] = (o[key] || 0) + ms
 }
 
-// Every worker call goes through here: the worker's own timing of its local check (localCheckMs, an integer it measured
+// Every worker call goes through here, as a loop-worker (2.5.11): the worker's own timing of its local check (localCheckMs, an integer it measured
 // with date +%s) is copied into timings[taskId], summed over rounds. slotWaitMs has no source (slot.sh reports no wait).
 async function callWorker(t, prompt, opts) {
-  const w = await ask(prompt, opts)
+  const w = await ask(prompt, { ...opts, ...WORKER_TYPE })
   if (!w) await probeAfterNull(opts.label)
   if (w && Number.isInteger(w.localCheckMs) && w.localCheckMs >= 0) addTiming(t.id, 'localCheckMs', w.localCheckMs)
   return w
@@ -1935,9 +2001,9 @@ function slimReport(line) {
 }
 // The test-edits report of the PR head, or 'unavailable' (logged). A relay that printed no JSON line is run once more; one that
 // is blocked, returned nothing or printed a failure line is not.
-async function testEditsReport(t, w, tag, ph) {
+async function testEditsReport(t, w, tag, ph, suffix = '') {
   const command = `node ${SCRIPTS}/test-edits.js ${w.prNumber} --repo ${REPO}`
-  const base = `test-edits:${t.id} ${roundLabel(tag)}`
+  const base = `test-edits:${t.id} ${roundLabel(tag)}${suffix}`
   const st = taskState(t)
   const unavailable = (why) => {
     log(`${base} unavailable: ${why}; the critic reads the test diff itself`)
@@ -1958,19 +2024,34 @@ async function testEditsReport(t, w, tag, ph) {
   }
   return unavailable('the script printed no JSON line twice')
 }
-// True when assertions were removed or changed after the test-first commit and the PR body has no Test edits: line.
+// True when assertions were removed or changed after the test-first commit and the PR body has no Test edits section.
 function testEditsBlocks(report) {
   return !!report && typeof report === 'object' && report.bodySection !== true && report.assertionsRemoved + report.assertionsChanged > 0
 }
+// v2.5.11: the report blocks, so the worker goes back once before the critic, to justify or restore the assertions, and the
+// report runs again. It uses no fix round. Over a project's waves 1 to 6 (loops 2.5.1 to 2.5.8, Dec 2026) about 9 of 24 fix
+// items were PR-body paperwork, each found by a critic call and settled in a fix round. Whatever the worker answers, the new
+// report decides: when it still blocks, the critic runs and the gate below applies as before. A new report that is not
+// available decides nothing, so the one before the step still gates the round (reviewRound's gateReport).
+async function paperworkStep(t, w, tag, ph, report) {
+  const label = `worker:${t.id} paperwork${tag === 'reopen' ? ' reopen' : tag}`
+  log(`${t.id}: ${report.assertionsRemoved + report.assertionsChanged} assertion(s) removed or changed with no Test edits section; back to the worker once before the critic (paperwork, no fix round)`)
+  const done = await callWorker(t, paperworkPrompt(t, w, report), { label, phase: ph.build, schema: WORKER_SCHEMA, ...MODELS.worker })
+  addAssumptions(t.id, done)
+  if (!done) log(`${label} returned nothing; the round goes on`)
+  else if (done.status === 'blocked') log(`${label} is blocked (${(done.questions || []).join('; ') || 'no question given'}); the round goes on`)
+  return testEditsReport(t, w, tag, ph, ' paperwork')
+}
 // A MERGE becomes FIX, and a FIX gets the item, whatever else the critic said; a STOP stays a STOP (the spec itself is wrong).
-function gateTestEdits(t, critic, report) {
+// earlier: the report is the one from before the paperwork step, because the one after it was not available.
+function gateTestEdits(t, critic, report, earlier = false) {
   if (!critic || (critic.verdict !== 'MERGE' && critic.verdict !== 'FIX') || !testEditsBlocks(report)) return critic
   const items = Array.isArray(critic.fixItems) ? critic.fixItems : []
   const n = items.reduce((m, i) => Math.max(m, Number(i && i.n) || 0), 0) + 1
   const item = {
     n,
     what: TEST_EDITS_ITEM,
-    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no line starting with "Test edits:" (justify each one there, one line per assertion, with gh pr edit, or restore it)`,
+    provedBy: `scripts/test-edits.js reports ${report.assertionsRemoved} assertion(s) removed and ${report.assertionsChanged} changed after the test-first commit${report.testFirstCommit ? ` ${report.testFirstCommit}` : ''}, and the PR body has no Test edits section (${TEST_EDITS_FORMS}): justify each one there, one line per assertion, with gh pr edit, or restore it${earlier ? '. This report is from before the paperwork step (the one after it was not available): when the section is there by now, or the assertion is restored, leave it as it is' : ''}`,
     cause: 'defect',
   }
   if (critic.verdict === 'MERGE') log(`${t.id}: critic said MERGE but ${report.assertionsRemoved + report.assertionsChanged} assertion(s) were removed or changed with no Test edits: section; turned into FIX`)
@@ -2034,13 +2115,15 @@ function roundLabel(tag) {
 // from a chunk shorter than CI_MISSING_MIN is not final: wait-ci.js caps its missing window at its own timeout.
 // Chunk 1 keeps the label `ci:<id> r<n>`; later chunks add ` c2`, ` c3`. A result with no parseable JSON line is run once more
 // (label + ` retry`); a block or an empty relay result is not retried. Never throws: { ok: false, what, question }.
-async function awaitCi(t, w, tag, ph, bounded) {
+// suffix (2.5.11) names a second wait of the same round; stopped() true ends the wait before its next chunk, for a caller that
+// no longer wants its result.
+async function awaitCi(t, w, tag, ph, bounded, { suffix = '', stopped = () => false } = {}) {
   const budgetMin = bounded ? CI_FIX_WAIT_MIN : CI_RELAY_MAX_MIN
-  const base0 = `ci:${t.id} ${roundLabel(tag)}${bounded ? ' fix' : ''}`
+  const base0 = `ci:${t.id} ${roundLabel(tag)}${suffix}${bounded ? ' fix' : ''}`
   let spentMin = 0
   let elapsedMs = 0
   let last = null
-  for (let chunk = 1; spentMin < budgetMin; chunk++) {
+  for (let chunk = 1; spentMin < budgetMin && !stopped(); chunk++) {
     const chunkMin = Math.min(CI_CHUNK_MIN, budgetMin - spentMin)
     const command = `node ${SCRIPTS}/wait-ci.js ${w.prNumber} --repo ${REPO} --timeout-min ${chunkMin}`
     const base = chunk === 1 ? base0 : `${base0} c${chunk}`
@@ -2129,12 +2212,14 @@ async function ciOnlySince(t, w, tag, ph, since) {
 async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
   const st = taskState(t)
   let testEdits = null // the test-edits report of this round, 'unavailable', or null when no report was asked for
+  let gateReport = null // 2.5.11: the report before the paperwork step, when the one after it was not available
   let checklistEmpty = false
-  const rec = (critic, ci, extra) => results[t.id].rounds.push({ ...roundRecord(tag, critic, ci), ...(testEdits === null ? {} : { testEdits }), ...(checklistEmpty ? { checklistEmpty: true } : {}), ...(extra || {}) })
+  let paperwork = false // 2.5.11: the worker was sent back for the Test edits section before the critic
+  const rec = (critic, ci, extra) => results[t.id].rounds.push({ ...roundRecord(tag, critic, ci), ...(testEdits === null ? {} : { testEdits }), ...(paperwork ? { paperwork: true } : {}), ...(checklistEmpty ? { checklistEmpty: true } : {}), ...(extra || {}) })
   // The critic (with its completeness check), then the high-findings route. An empty checklist is recorded, not retried.
   const criticCall = async () => {
     const prompt = criticPrompt(t, w, tag, testEdits)
-    const opts = { label: `critic:${t.id} ${roundLabel(tag)}`, phase: ph.review, schema: CRITIC_SCHEMA }
+    const opts = { label: `critic:${t.id} ${roundLabel(tag)}`, phase: ph.review, schema: CRITIC_SCHEMA, ...CRITIC_TYPE }
     const c = await completeChecklist(t, tag, prompt, opts, await callCritic(prompt, opts))
     if (c && (!Array.isArray(c.checklist) || c.checklist.length === 0)) {
       checklistEmpty = true
@@ -2209,7 +2294,7 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
     }
     critic = await criticCall()
   } else {
-    ciP = awaitCi(t, w, tag, ph, false)
+    ciP = awaitCi(t, w, tag, ph, false, { stopped: () => paperwork })
     ciP.catch(() => {})
     // 2.5.10: the MERGE is reused only for the Assumptions lines it saw; a line a fix or finish round added since is
     // reviewed by the critic (item 8), whatever the diff.
@@ -2229,11 +2314,23 @@ async function reviewRound(t, w, tag, ph, approved, approvedAssumptions) {
     }
     if (!critic) {
       testEdits = await testEditsReport(t, w, tag, ph)
+      if (testEditsBlocks(testEdits)) {
+        paperwork = true
+        const before = testEdits
+        testEdits = await paperworkStep(t, w, tag, ph, before)
+        if (testEdits === 'unavailable') {
+          gateReport = before
+          log(`${t.id} critic round ${tag}: no report after the paperwork step, so the report before the paperwork step still counts for the gate`)
+        }
+        // The step may have pushed: the wait above was for the old head, so its result is dropped and this one counts.
+        ciP = awaitCi(t, w, tag, ph, false, { suffix: ' paperwork' })
+        ciP.catch(() => {})
+      }
       critic = await criticCall()
     }
   }
   st.criticUsed = true
-  critic = gateTestEdits(t, critic, testEdits)
+  critic = gateTestEdits(t, critic, gateReport || testEdits, gateReport !== null)
 
   if (!critic) {
     rec(null, null)
@@ -2929,7 +3026,8 @@ while (true) {
           return
         }
         setTaskState(t.id, 'parked')
-        escalate(t.id, 'task chain threw', 'See the workflow transcript.', 'other')
+        if (err && err.unknownAgentType) escalateUnknownType(t.id, err)
+        else escalate(t.id, 'task chain threw', 'See the workflow transcript.', 'other')
       },
     )
     running.set(t.id, p)
@@ -2962,9 +3060,14 @@ if (TAIL) {
       tail = await runTask(TAIL, { build: 'Tail', review: 'Tail', merge: 'Tail' })
       setTaskState(TAIL.id, tail.merged ? 'merged' : 'parked')
     } catch (e) {
-      if (!(e && e.wavePaused)) throw e
-      setTaskState(TAIL.id, 'paused')
-      pauseInfo.failed.push(TAIL.id)
+      if (!(e && (e.wavePaused || e.unknownAgentType))) throw e
+      if (e.wavePaused) {
+        setTaskState(TAIL.id, 'paused')
+        pauseInfo.failed.push(TAIL.id)
+      } else {
+        setTaskState(TAIL.id, 'parked')
+        escalateUnknownType(TAIL.id, e)
+      }
     }
   } else {
     results[TAIL.id] = { task: TAIL.id, title: TAIL.title, pr: null, rounds: [], merge: null, reopened: false, merged: false }
@@ -3046,7 +3149,7 @@ async function integrationReview(merged) {
   if (!waveBase) return { ran: false, baseSha: null, findings: [], summary: '', skipped: MERGER_AGENT ? 'no wave base sha (project.merger is agent, so no preflight ran)' : 'no wave base sha (the preflight dry run reported none)' }
   phase('Integration')
   try {
-    const r = await agent(integrationPrompt(waveBase, merged), { label: 'integration:wave', phase: 'Integration', schema: INTEGRATION_SCHEMA, model: criticModel.model, effort: criticModel.effort })
+    const r = await startAgent(integrationPrompt(waveBase, merged), { label: 'integration:wave', phase: 'Integration', schema: INTEGRATION_SCHEMA, ...CRITIC_TYPE, model: criticModel.model, effort: criticModel.effort })
     if (!r) return { ran: false, baseSha: waveBase, findings: [], summary: '', error: 'the integration agent returned nothing' }
     const findings = (Array.isArray(r.findings) ? r.findings : [])
       .filter((f) => f && SEVERITIES_FOUND.includes(f.severity) && typeof f.what === 'string' && f.what.trim())
@@ -3055,6 +3158,7 @@ async function integrationReview(merged) {
     log(`Wave ${WAVE} integration review: ${findings.length} finding${findings.length === 1 ? '' : 's'} (${high} high); ${INTEGRATION_GATE === 'off' ? 'the gate does not change' : `the gate fails on ${INTEGRATION_GATE === 'high' ? 'a high finding' : 'a high or medium finding'}`}`)
     return { ran: true, baseSha: waveBase, findings, summary: typeof r.summary === 'string' ? r.summary : '' }
   } catch (e) {
+    if (e && e.unknownAgentType) escalateUnknownType('integration', e)
     return { ran: false, baseSha: waveBase, findings: [], summary: '', error: String(e && e.message ? e.message : e) }
   }
 }

@@ -37,6 +37,20 @@ import { matchesGlob } from 'node:path'
  * @property {string|null} note
  */
 
+// 2.5.11: `Test edits:` (with or without text after it), a heading of any level (`## Test edits`, colon optional) or bold
+// (`**Test edits:**`), in any case. The line must start with it, and without a colon the marker must hold nothing else, so
+// a mention inside a sentence does not count.
+const TEST_EDITS_SECTION = /^(?:(?:#{1,6}[ \t]+)?(?:\*\*)?test edits(?:\*\*)?:|#{1,6}[ \t]+(?:test edits|\*\*test edits\*\*)[ \t]*#*[ \t]*$|\*\*test edits\*\*[ \t]*$)/im
+
+/**
+ * True when a PR body has a Test edits section.
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+export function hasTestEditsSection(body) {
+  return TEST_EDITS_SECTION.test(String(body || '').replace(/\r/g, ''))
+}
+
 export const DEFAULT_TEST_GLOBS = ['**/*.test.*', '**/*.spec.*', 'test/**', 'tests/**']
 
 const ASSERTION =
@@ -224,7 +238,7 @@ export async function testEditReport(input, io) {
   if (!head) throw new Error(`gh pr view ${pr} gave no headRefOid`)
   if (!base) throw new Error(`gh pr view ${pr} gave no baseRefName; pass --base`)
 
-  const bodySection = /^Test edits:/m.test(String(info.body || '').replace(/\r/g, ''))
+  const bodySection = hasTestEditsSection(info.body)
   /** @returns {TestEditReport} */
   const empty = (/** @type {string|null} */ note) => ({
     testFirstCommit: null,

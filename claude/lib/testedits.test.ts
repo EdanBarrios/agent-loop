@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 // @ts-expect-error plain JavaScript module with JSDoc
-import { DEFAULT_TEST_GLOBS, classifyHunks, isAssertionLine, isTestFile, testGlobsOf } from './testedits.js';
+import { DEFAULT_TEST_GLOBS, classifyHunks, hasTestEditsSection, isAssertionLine, isTestFile, testGlobsOf } from './testedits.js';
 
 const root = join(import.meta.dirname, '..', '..');
 const cli = join(root, 'scripts', 'test-edits.js');
@@ -325,6 +325,9 @@ describe('test-edits CLI', { timeout: 120_000 }, () => {
     expect(indented.report.bodySection).toBe(false);
     const without = scenario(build, { body: 'Summary only, mentions Test edits: mid-line' });
     expect(without.report.bodySection).toBe(false);
+    // 2.5.11: a heading counts too (GitHub sends the body with CRLF line ends).
+    const heading = scenario(build, { body: 'Summary\r\n\r\n## Test edits\r\n\r\n- a.test.ts: toBe(3) became toBe(4)\r\n' });
+    expect(heading.report.bodySection).toBe(true);
   });
 
   it('a branch with no test commit: testFirstCommit null, zero counts and a note', () => {
@@ -501,5 +504,57 @@ describe('classifyHunks', () => {
   it('a hunk of only added lines counts nothing', () => {
     const r = classifyHunks([{ removed: [], added: ['expect(a).toBe(1);'] }]);
     expect(r).toEqual({ removed: [], changed: [] });
+  });
+});
+
+describe('hasTestEditsSection: the forms of the section (2.5.11)', () => {
+  const inBody = (line: string) => `Summary\n\n${line}\n\n- tests/a.test.ts: toBe(3) became toBe(4), the spec says 4\n`;
+
+  it.each([
+    'Test edits:',
+    'Test edits: loosened toBe(3), see commit 2',
+    'test edits:',
+    'TEST EDITS:',
+    '# Test edits',
+    '## Test edits',
+    '## Test edits:',
+    '## Test Edits',
+    '###### test edits',
+    '## Test edits: one line changed',
+    '## Test edits ##',
+    '**Test edits:**',
+    '**Test edits**:',
+    '**Test edits**',
+    '**test edits:** one line changed',
+    '## **Test edits**',
+  ])('counts %j', (line) => {
+    expect(hasTestEditsSection(inBody(line))).toBe(true);
+    expect(hasTestEditsSection(inBody(line).replace(/\n/g, '\r\n'))).toBe(true);
+    expect(hasTestEditsSection(line)).toBe(true);
+  });
+
+  it.each([
+    'This PR has no Test edits: section',
+    'See Test edits: below',
+    'Test edits',
+    'Test edits were not needed here',
+    '## Test edits were not needed here',
+    '**Test edits** were not needed: none',
+    '## No test edits',
+    '##Test edits',
+    '####### Test edits',
+    '  Test edits: none',
+    '- Test edits: none',
+    '> Test edits: none',
+    'Test editsx: none',
+    'Tests:',
+  ])('does not count %j', (line) => {
+    expect(hasTestEditsSection(inBody(line))).toBe(false);
+  });
+
+  it('an empty or missing body has no section', () => {
+    expect(hasTestEditsSection('')).toBe(false);
+    expect(hasTestEditsSection(null)).toBe(false);
+    expect(hasTestEditsSection(undefined)).toBe(false);
   });
 });

@@ -72,7 +72,7 @@ describe('4.2 worker prompts', () => {
       expect(p, label).toContain(DECISION_FORMAT);
       expect(p, label).toMatch(/inside the (decision )?envelope, decide/i);
       expect(p, label).toMatch(/outside it, stop and ask/i);
-      expect(p, label).toMatch(/read-only research or spike subagents?/i);
+      expect(p, label).toContain('Settle an external fact yourself with WebFetch or WebSearch');
       expect(p, label).toMatch(/name the envelope rule/i);
       expect(p, label).toMatch(/not decided a third time/i);
       expect(p, label).toMatch(/failed twice/i);
@@ -510,6 +510,9 @@ const changedReport = (over: Json22 = {}) =>
     assertionsChanged: 1,
     ...over,
   });
+// 2.5.11: a blocking report first sends the worker back once (tests/wave-loop-v2511.test.ts). In the gate's cases below that
+// step leaves the PR as it was, so the second report still blocks.
+const unsettled22 = (report: Json22): Record<string, Answer22> => ({ 'test-edits:9.1 r1': relayRan(report), 'worker:9.1 paperwork1': opened, 'test-edits:9.1 r1 paperwork': relayRan(report) });
 const happy22: Record<string, Answer22> = { 'worker:9.1': opened, 'critic:9.1 r1': mergeFull, 'merger:9.1': merged };
 
 describe('2.2 (a) the impact relay before the worker', () => {
@@ -678,7 +681,7 @@ describe('2.2 (b) the test-edits relay, its report in the critic prompt and its 
   it('the gate turns a MERGE into FIX when an assertion changed and the PR body has no Test edits: section', async () => {
     const { out, calls, prompts, rounds } = await run22({
       ...happy22,
-      'test-edits:9.1 r1': relayRan(changedReport()),
+      ...unsettled22(changedReport()),
       'worker:9.1 fix1': opened,
       'critic:9.1 r2': mergeFull,
       'test-edits:9.1 r2': relayRan(changedReport({ bodySection: true })),
@@ -695,16 +698,16 @@ describe('2.2 (b) the test-edits relay, its report in the critic prompt and its 
   });
 
   it('the gate counts removed assertions too, and leaves a STOP alone', async () => {
-    const removed = await run22({ ...happy22, 'test-edits:9.1 r1': relayRan(teReport({ assertionsRemoved: 2 })), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
+    const removed = await run22({ ...happy22, ...unsettled22(teReport({ assertionsRemoved: 2 })), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
     expect(removed.rounds[0].verdict).toBe('FIX');
-    const stop = await run22({ ...happy22, 'critic:9.1 r1': { ...mergeFull, verdict: 'STOP', stopSection: 'Fixed decisions' }, 'test-edits:9.1 r1': relayRan(changedReport()) });
+    const stop = await run22({ ...happy22, 'critic:9.1 r1': { ...mergeFull, verdict: 'STOP', stopSection: 'Fixed decisions' }, ...unsettled22(changedReport()) });
     expect(stop.rounds[0].verdict).toBe('STOP');
     expect(stop.calls).not.toContain('worker:9.1 fix1');
   });
 
   it('a FIX the critic already returned gets the gate item added once, after its own items', async () => {
     const own = { ...fixFull, fixItems: [{ n: 1, what: 'rename the helper', provedBy: 'the unit test', cause: 'defect' }] };
-    const r = await run22({ ...happy22, 'critic:9.1 r1': own, 'test-edits:9.1 r1': relayRan(changedReport()), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
+    const r = await run22({ ...happy22, 'critic:9.1 r1': own, ...unsettled22(changedReport()), 'worker:9.1 fix1': null, 'probe:worker:9.1 fix1': probeOk22 });
     expect(r.rounds[0].fixItems.map((i: Json22) => [i.n, i.what])).toEqual([
       [1, 'rename the helper'],
       [2, 'restore the assertion or justify it under Test edits:'],
@@ -779,7 +782,7 @@ describe('2.2 the worker prompt and the agent files describe the Test edits: sec
     const { prompts } = await run22({ ...happy22 });
     const p = prompts['worker:9.1'][0];
     expect(p).toContain('Test edits: if you remove or change an assertion in a test file after your test-first commit');
-    expect(p).toContain('a line that starts with `Test edits:`');
+    expect(p).toContain('a `Test edits:` section to the PR body (a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`)');
     expect(p).toMatch(/one line per removed or changed assertion/);
     expect(p).toMatch(/blocks the merge/);
     expect(p).toMatch(/leave the section out when you edited no assertion/i);
@@ -931,7 +934,36 @@ function with259(snapshot: string): string {
   for (const [from, to] of STOPS_259) s = s.replace(from, to);
   return s;
 }
-const current = (snapshot: string) => with259(with257(snapshot));
+
+// 2.5.11 (tests/wave-loop-v2511.test.ts): a worker settles an external fact itself, as the loop-worker agent type has no
+// Agent tool, and is told about positive controls in the words of checklist item 1. The stored snapshots are compared with
+// that sentence replaced and the one new line, after the Autonomy rule, put in; the Test edits rule names the section's forms.
+const CONTROLS_LINE =
+  'Positive controls: Every test that asserts a rejection, refusal, quarantine or error also has a positive control in the same file: the same function, called the same way, accepting the unaltered valid input. A negative-only test passes for the wrong reason when arguments are swapped or a path does not exist, and the critic fails a PR that misses a control (checklist item 1).';
+const WORKER_2511: Array<[string, string]> = [
+  [
+    'You may spawn read-only research or spike subagents (they edit no file and run no write command) to settle an external fact before you decide.',
+    `Settle an external fact yourself with WebFetch or WebSearch before you decide.\n${CONTROLS_LINE}`,
+  ],
+];
+// Only the build prompt has the Test edits rule; the other three are compared without it, as before.
+const EDITS_2511: Array<[string, string]> = [
+  [
+    'add a line that starts with `Test edits:` to the PR body, then one line per removed or changed assertion',
+    'add a `Test edits:` section to the PR body (a line `Test edits:`, a heading `## Test edits` or a bold `**Test edits:**`), with one line per removed or changed assertion',
+  ],
+  ['the workflow blocks the merge when the PR body has no such line.', 'the workflow blocks the merge when the PR body has no such section.'],
+];
+function with2511(snapshot: string): string {
+  let s = snapshot;
+  for (const [from, to] of WORKER_2511) {
+    expect(s.split(from)).toHaveLength(2);
+    s = s.replace(from, to);
+  }
+  for (const [from, to] of EDITS_2511) s = s.replace(from, to);
+  return s;
+}
+const current = (snapshot: string) => with2511(with259(with257(snapshot)));
 
 // Regenerated for the loop perf fixes (3 Nov 2026): the ownership sentence follows the project's rule on edits outside
 // owned files, and the quick check runs through the slot wrapper. Everything else is unchanged.

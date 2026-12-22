@@ -961,11 +961,11 @@ def task_of(label):
 
 
 def agent_phase(label):
-    """Phase of an agent record: worker -> build, worker fix/resume/reopen -> fix, critic -> review, merger -> merge."""
+    """Phase of an agent record: worker -> build, worker fix/resume/reopen/paperwork -> fix, critic -> review, merger -> merge."""
     role = role_of(label)
     suffix = (label or "").partition(":")[2].strip().partition(" ")[2].strip().lower()
     if role == "worker":
-        return "fix" if re.match(r"(fix|resume|reopen)", suffix) else "build"
+        return "fix" if re.match(r"(fix|resume|reopen|paperwork)", suffix) else "build"
     return {"critic": "review", "merger": "merge"}.get(role)
 
 

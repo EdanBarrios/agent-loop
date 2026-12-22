@@ -109,6 +109,9 @@ async function runWave(preflight: unknown) {
     },
     'test-edits:9.1 r1': ran(teReport()),
     'test-edits:9.2 r1': ran(changedReport()),
+    // 2.5.11: the worker goes back once before the critic; here it leaves the PR as it was, so the gate still applies.
+    'worker:9.2 paperwork1': opened('9.2', 2),
+    'test-edits:9.2 r1 paperwork': ran(changedReport()),
     'test-edits:9.2 r2': ran(changedReport({ bodySection: true })),
     'critic:9.1 r1': criticMerge,
     'critic:9.2 r1': criticMerge,
