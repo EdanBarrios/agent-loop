@@ -14,6 +14,10 @@
 #
 # A slot is a directory made with mkdir, which is atomic. A slot whose holder is gone (the pid
 # inside it no longer exists) is reclaimed. The command's exit code is passed through.
+#
+# Between reading a pid and finding it dead, its holder can end and another waiter can take the slot. So a reclaim is done by
+# one waiter at a time (the directory <slot>.reclaim) and reads the pid again first: a dead holder cannot release its slot, so
+# if its pid is still there, the slot is stale. A reclaim that was killed leaves its directory, removed after 10 minutes.
 set -u
 max=${SLOT_MAX:-2}
 dir=${SLOT_DIR:-${TMPDIR:-/tmp}/agent-loop-slots}
@@ -21,6 +25,13 @@ poll=${SLOT_POLL:-5}
 mkdir -p "$dir"
 held=""
 release() { if [ -n "$held" ]; then rm -rf "$held"; held=""; fi; }
+reclaim() {
+  guard="$1.reclaim"
+  find "$guard" -prune -mmin +10 -exec rmdir {} \; 2>/dev/null
+  mkdir "$guard" 2>/dev/null || return 0
+  if [ "$(cat "$1/pid" 2>/dev/null)" = "$2" ]; then rm -rf "$1"; fi
+  rmdir "$guard"
+}
 trap 'release; exit 143' TERM
 trap 'release; exit 130' INT
 trap release EXIT
@@ -34,7 +45,7 @@ while [ -z "$held" ]; do
       break
     fi
     pid=$(cat "$s/pid" 2>/dev/null || true)
-    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$s"; fi
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then reclaim "$s" "$pid"; fi
     i=$((i + 1))
   done
   [ -n "$held" ] || sleep "$poll"
