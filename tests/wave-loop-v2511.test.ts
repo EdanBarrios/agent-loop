@@ -237,10 +237,10 @@ describe('2.5.11 (A) an unknown agent type ends in an escalation that names it',
   const throws = (message: string) => () => {
     throw new Error(message);
   };
+  // The first is the runtime's own message (seen in Claude Code 2.1.355); the second allows for other quotes and case.
   const MESSAGES = [
     (t: string) => `agent({agentType}): agent type '${t}' not found. Available agents: general-purpose, rate-limit-helper`,
-    (t: string) => `Unknown agent type: ${t}`,
-    (t: string) => `No agent named "${t}" is loaded`,
+    (t: string) => `Agent type "${t}" not found.`,
   ];
   const WHAT = (t: string) => `agent type "${t}" is not known in this session`;
 
@@ -290,12 +290,19 @@ describe('2.5.11 (A) an unknown agent type ends in an escalation that names it',
   });
 
   it('control: another error keeps its own handling, also when it says "not found" or names the type', async () => {
-    for (const message of ['socket closed', 'model claude-x not found', 'loop-worker stopped without a structured result']) {
+    for (const message of ['socket closed', 'model claude-x not found', 'loop-worker stopped without a structured result', "agent type 'other-agent' not found. Available agents: loop-worker", "agent type 'loop-worker' is not available: overloaded"]) {
       const { out } = await runWave({ ...happy(), 'worker:9.1': throws(message) });
       expect(out.escalations.map((e: Json) => e.what), message).toEqual(['task chain threw']);
     }
     const limit = await runWave({ ...happy(), 'critic:9.1 r1': throws('usage limit reached'), 'critic:9.1 r1 fallback': criticMerge });
     expect(limit.out.models.critic).toMatchObject({ reason: 'usage_limit' });
+    // The fallback call after a usage limit has the same label, so the first call throws and the second answers.
+    let asked = 0;
+    const once = () => (asked++ === 0 ? throws("usage limit reached: agent type 'loop-critic' is unavailable")() : criticMerge);
+    const named = await runWave({ ...happy(), 'critic:9.1 r1': once });
+    expect(asked).toBe(2);
+    expect(named.out.escalations).toEqual([]);
+    expect(named.out.models.critic).toMatchObject({ reason: 'usage_limit' });
   });
 
   it('control: with project.agentTypes false no error is read as an unknown type', async () => {
