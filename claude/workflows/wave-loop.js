@@ -1643,13 +1643,14 @@ function isFarOutLimit(e) {
 // v2.5.11: an agent type the session does not know (it started in another directory, or before the loop was linked) must not
 // end in a generic agent, or in an escalation that does not say so. Every call that passes agentType goes through startAgent,
 // which marks such an error; the task (or the integration review) then escalates with the type and the runtime's own words.
-// The match is loose, because the runtime's wording is not documented: the message is about an agent type (or names this one)
-// and says it is not there. It comes before the usage-limit check, since the message can list other agents by name.
-const NOT_THERE = /not found|unknown|unrecogni[sz]ed|unavailable|no (?:such )?agent|(?:not|n't) (?:a )?(?:known|available|registered|recogni[sz]ed|defined|loaded|exist|valid)|invalid (?:sub)?agent/i
+// The runtime says (seen in Claude Code 2.1.355): agent({agentType}): agent type 'x' not found. Available agents: a, b
+// Only that phrase with this call's own type counts, so a usage-limit or other error that names the type keeps its own
+// handling. It comes before the usage-limit check, since the message lists the other agents by name.
 function isUnknownAgentType(e, agentType) {
   if (!agentType) return false
   const text = e && typeof e === 'object' && typeof e.message === 'string' ? e.message : String(e == null ? '' : e)
-  return (/agent[ _-]?type/i.test(text) || text.includes(agentType)) && NOT_THERE.test(text)
+  const said = /agent type ['"`]([^'"`]+)['"`] not found/i.exec(text)
+  return said !== null && said[1] === agentType
 }
 async function startAgent(prompt, opts) {
   try {
